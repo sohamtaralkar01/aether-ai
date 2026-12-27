@@ -69,7 +69,9 @@ async def planner_node(state: AgentState) -> dict:
         },
         {"role": "user", "content": f"Goal: {state['goal']}"},
     ]
-    result = await generate_with_metadata(messages, state["model"], temperature=0.2, max_tokens=512)
+    result = await generate_with_metadata(
+        messages, state["model"], temperature=0.2, max_tokens=512, user_id=state.get("user_id"), feature="agent"
+    )
     pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
 
     parsed = extract_json_object(result.content)
@@ -210,7 +212,9 @@ async def executor_node(state: AgentState) -> dict:
         },
         {"role": "user", "content": user_prompt},
     ]
-    result = await generate_with_metadata(messages, state["model"], temperature=0.3, max_tokens=700)
+    result = await generate_with_metadata(
+        messages, state["model"], temperature=0.3, max_tokens=700, user_id=state.get("user_id"), feature="agent"
+    )
     pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
 
     new_outputs = list(state.get("step_outputs", []))
@@ -253,7 +257,9 @@ async def analyzer_node(state: AgentState) -> dict:
         },
         {"role": "user", "content": f"Goal: {state['goal']}\n\nOutputs:\n{combined[:3000]}"},
     ]
-    result = await generate_with_metadata(messages, state["model"], temperature=0.2, max_tokens=450)
+    result = await generate_with_metadata(
+        messages, state["model"], temperature=0.2, max_tokens=450, user_id=state.get("user_id"), feature="agent"
+    )
     pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
 
     parsed = extract_json_object(result.content)
@@ -299,7 +305,9 @@ async def critic_node(state: AgentState) -> dict:
             "content": f"Goal: {state['goal']}\n\nAnalysis:\n{json.dumps(analysis)}",
         },
     ]
-    result = await generate_with_metadata(messages, state["model"], temperature=0.2, max_tokens=300)
+    result = await generate_with_metadata(
+        messages, state["model"], temperature=0.2, max_tokens=300, user_id=state.get("user_id"), feature="agent"
+    )
     pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
 
     parsed = extract_json_object(result.content)
@@ -371,7 +379,9 @@ async def writer_node(state: AgentState) -> dict:
             ),
         },
     ]
-    result = await generate_with_metadata(messages, state["model"], temperature=0.3, max_tokens=1000)
+    result = await generate_with_metadata(
+        messages, state["model"], temperature=0.3, max_tokens=1000, user_id=state.get("user_id"), feature="agent"
+    )
     pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
 
     duration_ms = int((time.perf_counter() - started) * 1000)
@@ -452,6 +462,7 @@ async def run_agent_task(task_id: str, goal: str, model: str, max_iterations: in
         task = await session.get(database.AgentTask, task_id)
         if task is None:
             return
+        initial_state["user_id"] = task.user_id
         task.status = "running"
         await session.commit()
 

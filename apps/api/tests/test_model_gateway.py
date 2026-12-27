@@ -9,7 +9,7 @@ from app.services.model_gateway import ModelResult, ModelUnavailable, _resolve_p
 def test_resolve_provider():
     assert _resolve_provider("qwen3.5:4b") == ("ollama", "qwen3.5:4b")
     assert _resolve_provider("ollama:llama3.2:3b") == ("ollama", "llama3.2:3b")
-    assert _resolve_provider("openai:gpt-4o-mini") == ("openai_compatible", "gpt-4o-mini")
+    assert _resolve_provider("openai:gpt-4o-mini") == ("openai", "gpt-4o-mini")
 
 
 @pytest.mark.anyio

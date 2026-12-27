@@ -8,7 +8,7 @@ from ..rag import EmbeddingUnavailable, embed_texts, hybrid_search
 from .search import run_web_search
 
 
-async def _plan_queries(question: str, model: str) -> tuple[list[str], int, int]:
+async def _plan_queries(question: str, model: str, user_id: str | None = None) -> tuple[list[str], int, int]:
     messages = [
         {
             "role": "system",
@@ -19,7 +19,9 @@ async def _plan_queries(question: str, model: str) -> tuple[list[str], int, int]
         },
         {"role": "user", "content": question},
     ]
-    res = await generate_with_metadata(messages, model, temperature=0.2, max_tokens=200)
+    res = await generate_with_metadata(
+        messages, model, temperature=0.2, max_tokens=200, user_id=user_id, feature="research"
+    )
     parsed = extract_json_object(res.content) or {}
     raw_queries = parsed.get("queries")
     queries: list[str] = []
@@ -52,7 +54,7 @@ async def run_research_job(
 
     try:
         # 1. Generate search queries
-        queries, pt, ct = await _plan_queries(question, model)
+        queries, pt, ct = await _plan_queries(question, model, user_id=user_id)
         prompt_tokens += pt
         completion_tokens += ct
 
@@ -164,7 +166,9 @@ async def run_research_job(
             },
             {"role": "user", "content": f"Question: {question}\n\nEvidence:\n{evidence_text}"},
         ]
-        claim_res = await generate_with_metadata(claim_messages, model, temperature=0.2, max_tokens=600)
+        claim_res = await generate_with_metadata(
+            claim_messages, model, temperature=0.2, max_tokens=600, user_id=user_id, feature="research"
+        )
         prompt_tokens += claim_res.prompt_tokens or 0
         completion_tokens += claim_res.completion_tokens or 0
 
@@ -205,7 +209,9 @@ async def run_research_job(
                 "content": f"Research Question: {question}\n\nEvidence:\n{evidence_text}",
             },
         ]
-        report_res = await generate_with_metadata(report_messages, model, temperature=0.25, max_tokens=900)
+        report_res = await generate_with_metadata(
+            report_messages, model, temperature=0.25, max_tokens=900, user_id=user_id, feature="research"
+        )
         prompt_tokens += report_res.prompt_tokens or 0
         completion_tokens += report_res.completion_tokens or 0
 

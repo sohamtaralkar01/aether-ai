@@ -102,7 +102,12 @@ async def chat(
     model_messages.append({"role": "user", "content": payload.message})
 
     try:
-        answer, selected_model = await generate(model_messages, payload.model)
+        answer, selected_model = await generate(
+            model_messages,
+            payload.model,
+            user_id=user.id,
+            feature="chat",
+        )
     except ModelUnavailable as exc:
         await session.rollback()
         raise HTTPException(status_code=503, detail=str(exc)) from exc

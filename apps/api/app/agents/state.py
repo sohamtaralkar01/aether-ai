@@ -37,6 +37,7 @@ class StepOutput(TypedDict):
 
 class AgentState(TypedDict, total=False):
     task_id: str
+    user_id: str
     goal: str
     model: str
     max_iterations: int

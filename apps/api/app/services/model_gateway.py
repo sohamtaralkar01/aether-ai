@@ -2,7 +2,10 @@ import asyncio
 import time
 from dataclasses import dataclass
 import httpx
+from sqlalchemy import select
 from ..config import settings
+from .crypto import decrypt_secret
+from .providers import PROVIDER_CATALOG
 
 
 class ModelUnavailable(RuntimeError):
@@ -20,6 +23,14 @@ class ModelResult:
     estimated_cost_usd: float | None = None
 
 
+@dataclass(slots=True)
+class _ByokCredentials:
+    provider: str
+    protocol: str
+    base_url: str
+    api_key: str
+
+
 # Conservative reference USD pricing per 1M tokens (input, output). Local/unknown models return None.
 _MODEL_PRICE_PER_M: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash": (0.15, 0.60),
@@ -30,6 +41,10 @@ _MODEL_PRICE_PER_M: dict[str, tuple[float, float]] = {
     "claude-3-5-haiku-latest": (0.80, 4.00),
     "claude-3-7-sonnet-latest": (3.00, 15.00),
     "deepseek-chat": (0.27, 1.10),
+}
+
+_HOSTED_PROVIDER_PREFIXES = {
+    pid for pid, spec in PROVIDER_CATALOG.items() if not spec.local_only
 }
 
 
@@ -74,6 +89,60 @@ async def record_model_usage(
             await session.commit()
     except Exception:
         pass
+
+
+async def _resolve_user_byok_credentials(user_id: str, provider_id: str) -> _ByokCredentials:
+    """Resolve and decrypt ONLY the signed-in user's BYOK key for `provider_id`.
+
+    Never falls back to the global server key and never logs the decrypted secret.
+    """
+    from .. import database
+
+    spec = PROVIDER_CATALOG.get(provider_id)
+    if not spec or spec.local_only:
+        raise ModelUnavailable(f"Provider '{provider_id}' does not support BYOK hosted calls.")
+
+    async with database.SessionLocal() as session:
+        row = await session.scalar(
+            select(database.ProviderConfig).where(
+                database.ProviderConfig.user_id == user_id,
+                database.ProviderConfig.provider == provider_id,
+                database.ProviderConfig.enabled == 1,
+            )
+        )
+
+    if row is None or not row.api_key_encrypted:
+        raise ModelUnavailable(
+            f"No active BYOK API key configured for provider '{provider_id}'. "
+            "Add your own API key in Model Hub to use this model."
+        )
+
+    try:
+        api_key = decrypt_secret(row.api_key_encrypted).strip()
+    except Exception as exc:
+        raise ModelUnavailable(
+            f"Stored BYOK API key for provider '{provider_id}' could not be decrypted. "
+            "Please re-save your API key in Model Hub."
+        ) from exc
+
+    if not api_key:
+        raise ModelUnavailable(
+            f"Stored BYOK API key for provider '{provider_id}' is empty. "
+            "Update your API key in Model Hub."
+        )
+
+    base_url = (row.base_url or spec.default_base_url).strip().rstrip("/")
+    if not base_url:
+        raise ModelUnavailable(
+            f"No base URL configured for provider '{provider_id}'. Update it in Model Hub."
+        )
+
+    return _ByokCredentials(
+        provider=provider_id,
+        protocol=spec.protocol,
+        base_url=base_url,
+        api_key=api_key,
+    )
 
 
 async def _call_ollama(
@@ -147,9 +216,13 @@ async def _call_openai_compatible(
     model_name: str,
     temperature: float,
     max_tokens: int | None = None,
+    *,
+    api_key: str,
+    base_url: str,
+    provider_label: str = "openai_compatible",
 ) -> ModelResult:
-    if not settings.openai_configured:
-        raise ModelUnavailable("Hosted OpenAI-compatible provider is not configured.")
+    if not api_key or not base_url:
+        raise ModelUnavailable(f"Hosted provider '{provider_label}' is not configured.")
 
     payload: dict = {
         "model": model_name,
@@ -160,14 +233,14 @@ async def _call_openai_compatible(
         payload["max_tokens"] = max_tokens
 
     headers = {
-        "Authorization": f"Bearer {settings.openai_api_key}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
     started = time.perf_counter()
     try:
         async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
             response = await client.post(
-                f"{settings.openai_base_url.rstrip('/')}/chat/completions",
+                f"{base_url.rstrip('/')}/chat/completions",
                 headers=headers,
                 json=payload,
             )
@@ -188,13 +261,15 @@ async def _call_openai_compatible(
                 detail = err_obj.get("message", "") if isinstance(err_obj, dict) else str(err_obj)
         except ValueError:
             detail = exc.response.text
-        detail = detail.strip().replace(settings.openai_api_key, "[redacted]")[:220] if detail else ""
+        detail = detail.strip().replace(api_key, "[redacted]")[:220] if detail else ""
         raise ModelUnavailable(
-            f"Hosted provider returned HTTP {exc.response.status_code} for model '{model_name}'"
+            f"Hosted provider '{provider_label}' returned HTTP {exc.response.status_code} for model '{model_name}'"
             + (f": {detail}" if detail else ".")
         ) from exc
     except (httpx.HTTPError, ValueError) as exc:
-        raise ModelUnavailable("Hosted model provider could not be reached or returned invalid data.") from exc
+        raise ModelUnavailable(
+            f"Hosted provider '{provider_label}' could not be reached or returned invalid data."
+        ) from exc
 
     choices = data.get("choices") or []
     content = (choices[0].get("message", {}).get("content", "") if choices else "").strip()
@@ -206,7 +281,7 @@ async def _call_openai_compatible(
     return ModelResult(
         content=content,
         model=model_name,
-        provider="openai_compatible",
+        provider=provider_label,
         prompt_tokens=usage.get("prompt_tokens"),
         completion_tokens=usage.get("completion_tokens"),
         latency_ms=latency_ms,
@@ -214,13 +289,95 @@ async def _call_openai_compatible(
     )
 
 
+async def _call_anthropic(
+    messages: list[dict[str, str]],
+    model_name: str,
+    temperature: float,
+    max_tokens: int | None = None,
+    *,
+    api_key: str,
+    base_url: str,
+) -> ModelResult:
+    system_parts = [m["content"] for m in messages if m.get("role") == "system" and m.get("content")]
+    chat_messages = [
+        {"role": m["role"], "content": m["content"]}
+        for m in messages
+        if m.get("role") in {"user", "assistant"}
+    ]
+    payload: dict = {
+        "model": model_name,
+        "messages": chat_messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens or 1024,
+    }
+    if system_parts:
+        payload["system"] = "\n\n".join(system_parts)
+
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+    }
+    started = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
+            response = await client.post(
+                f"{base_url.rstrip('/')}/v1/messages",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+    except httpx.TimeoutException as exc:
+        raise ModelUnavailable(
+            f"Hosted model '{model_name}' timed out after {int(settings.request_timeout_seconds)}s."
+        ) from exc
+    except httpx.HTTPStatusError as exc:
+        detail = ""
+        try:
+            err_json = exc.response.json()
+            err_obj = err_json.get("error", err_json) if isinstance(err_json, dict) else err_json
+            detail = err_obj.get("message", "") if isinstance(err_obj, dict) else str(err_obj)
+        except ValueError:
+            detail = exc.response.text
+        detail = detail.strip().replace(api_key, "[redacted]")[:220] if detail else ""
+        raise ModelUnavailable(
+            f"Hosted provider 'anthropic' returned HTTP {exc.response.status_code} for model '{model_name}'"
+            + (f": {detail}" if detail else ".")
+        ) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ModelUnavailable("Hosted provider 'anthropic' could not be reached or returned invalid data.") from exc
+
+    blocks = data.get("content") or []
+    content = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
+    if not content:
+        raise ModelUnavailable(f"Hosted model '{model_name}' returned an empty response.")
+
+    usage = data.get("usage") or {}
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    return ModelResult(
+        content=content,
+        model=model_name,
+        provider="anthropic",
+        prompt_tokens=usage.get("input_tokens"),
+        completion_tokens=usage.get("output_tokens"),
+        latency_ms=latency_ms,
+        estimated_cost_usd=estimate_cost_usd(model_name, usage.get("input_tokens"), usage.get("output_tokens")),
+    )
+
+
 def _resolve_provider(model_name: str) -> tuple[str, str]:
-    if model_name.startswith("openai:"):
-        return "openai_compatible", model_name.removeprefix("openai:")
-    if model_name.startswith("ollama:"):
-        return "ollama", model_name.removeprefix("ollama:")
+    if ":" in model_name:
+        prefix, rest = model_name.split(":", 1)
+        prefix_lower = prefix.strip().lower()
+        if prefix_lower == "ollama":
+            return "ollama", rest
+        if prefix_lower in _HOSTED_PROVIDER_PREFIXES:
+            return prefix_lower, rest
     if settings.openai_configured and model_name == settings.openai_model:
-        return "openai_compatible", model_name
+        if "generativelanguage.googleapis.com" in settings.openai_base_url.lower():
+            return "gemini", model_name
+        return "openai", model_name
     return "ollama", model_name
 
 
@@ -243,12 +400,89 @@ async def generate_with_metadata(
 
     for candidate in candidates:
         provider, resolved_name = _resolve_provider(candidate)
+
+        if provider != "ollama":
+            # Signed-in user calls MUST use ONLY that user's decrypted BYOK key — never fall back to global key.
+            if user_id is not None:
+                try:
+                    creds = await _resolve_user_byok_credentials(user_id, provider)
+                except ModelUnavailable as exc:
+                    await record_model_usage(
+                        user_id=user_id,
+                        provider=provider,
+                        model=resolved_name,
+                        feature=feature,
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        latency_ms=0,
+                        status="error",
+                    )
+                    raise exc
+            else:
+                if not settings.openai_configured:
+                    raise ModelUnavailable("Hosted OpenAI-compatible provider is not configured.")
+                creds = _ByokCredentials(
+                    provider="openai_compatible",
+                    protocol="openai_compatible",
+                    base_url=settings.openai_base_url,
+                    api_key=settings.openai_api_key,
+                )
+
+            for attempt in range(settings.max_retries + 1):
+                try:
+                    if creds.protocol == "anthropic":
+                        result = await _call_anthropic(
+                            messages,
+                            resolved_name,
+                            temperature,
+                            max_tokens,
+                            api_key=creds.api_key,
+                            base_url=creds.base_url,
+                        )
+                    else:
+                        result = await _call_openai_compatible(
+                            messages,
+                            resolved_name,
+                            temperature,
+                            max_tokens,
+                            api_key=creds.api_key,
+                            base_url=creds.base_url,
+                            provider_label=creds.provider,
+                        )
+                    if user_id:
+                        await record_model_usage(
+                            user_id=user_id,
+                            provider=result.provider,
+                            model=result.model,
+                            feature=feature,
+                            prompt_tokens=result.prompt_tokens,
+                            completion_tokens=result.completion_tokens,
+                            latency_ms=result.latency_ms,
+                            status="ok",
+                        )
+                    return result
+                except ModelUnavailable as exc:
+                    last_error = exc
+                    if attempt < settings.max_retries:
+                        await asyncio.sleep(0.5 * (2 ** attempt))
+
+            if user_id:
+                await record_model_usage(
+                    user_id=user_id,
+                    provider=provider,
+                    model=resolved_name,
+                    feature=feature,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    latency_ms=0,
+                    status="error",
+                )
+            # Fail clearly for BYOK hosted calls — never silently fall back to global key or another model.
+            raise ModelUnavailable(str(last_error) if last_error else "Hosted BYOK call failed.")
+
         for attempt in range(settings.max_retries + 1):
             try:
-                if provider == "openai_compatible":
-                    result = await _call_openai_compatible(messages, resolved_name, temperature, max_tokens)
-                else:
-                    result = await _call_ollama(messages, resolved_name, temperature, effective_ctx, max_tokens)
+                result = await _call_ollama(messages, resolved_name, temperature, effective_ctx, max_tokens)
                 if user_id:
                     await record_model_usage(
                         user_id=user_id,
@@ -280,8 +514,14 @@ async def generate_with_metadata(
     raise ModelUnavailable(str(last_error) if last_error else "No configured model could be reached.")
 
 
-async def generate(messages: list[dict[str, str]], model: str | None = None) -> tuple[str, str]:
-    result = await generate_with_metadata(messages, model)
+async def generate(
+    messages: list[dict[str, str]],
+    model: str | None = None,
+    *,
+    user_id: str | None = None,
+    feature: str = "chat",
+) -> tuple[str, str]:
+    result = await generate_with_metadata(messages, model, user_id=user_id, feature=feature)
     return result.content, result.model
 
 
