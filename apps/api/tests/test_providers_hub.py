@@ -40,10 +40,10 @@ def test_provider_hub_crud_isolation_and_no_key_leak(monkeypatch):
         alice_h = {"Authorization": f"Bearer {alice['access_token']}"}
         bob_h = {"Authorization": f"Bearer {bob['access_token']}"}
 
-        # Catalog lists 10 providers
+        # Catalog lists 11 providers (including Sarvam AI)
         catalog = client.get("/api/v1/providers/catalog", headers=alice_h)
         assert catalog.status_code == 200
-        assert len(catalog.json()) == 10
+        assert len(catalog.json()) == 11
 
         # Add OpenAI key for Alice — raw key MUST never appear in response
         secret_key = "sk-live-secret-key-abcd"

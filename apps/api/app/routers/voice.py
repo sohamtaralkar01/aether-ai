@@ -278,3 +278,179 @@ async def voice_live_ws(
             await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
         except Exception:
             pass
+
+
+# Max 30s of 16 kHz mono PCM16 (Sarvam STT REST API limit).
+_SARVAM_MAX_AUDIO_BYTES = 16000 * 2 * 30
+
+
+@router.websocket("/sarvam/live")
+async def voice_sarvam_ws(
+    websocket: WebSocket,
+    token: str | None = Query(default=None),
+    model: str | None = Query(default=None),
+):
+    """Turn-based Sarvam AI voice pipeline (STT: saaras:v4 -> LLM -> TTS: bulbul:v4-flash).
+
+    Uses ONLY the signed-in user's decrypted Model Hub key (provider="sarvam").
+    Kept behind its own endpoint while Sarvam remains "coming soon" in the UI until real-mic verified.
+    """
+    from ..services.model_gateway import ModelUnavailable, generate_with_metadata
+    from ..services.voice.sarvam import (
+        SarvamVoiceError,
+        detect_sarvam_language,
+        resolve_user_sarvam_key,
+        sarvam_synthesize,
+        sarvam_transcribe,
+    )
+
+    user_id = "local-dev-user"
+    if settings.auth_required:
+        payload = decode_access_token(token or "")
+        if not payload or not payload.get("sub"):
+            await websocket.close(code=4401, reason="Authentication required")
+            return
+        user_id = str(payload["sub"])
+
+    await websocket.accept()
+    try:
+        sarvam_key, sarvam_base_url = await resolve_user_sarvam_key(user_id)
+    except SarvamVoiceError as exc:
+        await websocket.send_json({"type": "error", "message": str(exc)})
+        await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+        await websocket.close(code=1008)
+        return
+
+    await websocket.send_json({"type": "ready", "provider": "sarvam", "model": settings.sarvam_stt_model})
+    await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+    logger.info("sarvam_session_ready stt_model=%s tts_model=%s", settings.sarvam_stt_model, settings.sarvam_tts_model)
+
+    audio_buf = bytearray()
+    audio_chunks = 0
+    sample_rate = 16000
+    in_flight: asyncio.Task | None = None
+
+    async def _cancel_turn() -> None:
+        nonlocal in_flight
+        if in_flight and not in_flight.done():
+            in_flight.cancel()
+            try:
+                await in_flight
+            except asyncio.CancelledError:
+                pass
+        in_flight = None
+
+    async def _run_turn(user_text: str | None, pcm_bytes: bytes, sr: int) -> None:
+        started = time.perf_counter()
+        try:
+            text_val = (user_text or "").strip()
+            if not text_val:
+                text_val = await sarvam_transcribe(
+                    sarvam_key,
+                    pcm_bytes,
+                    base_url=sarvam_base_url,
+                    sample_rate=sr,
+                    model=settings.sarvam_stt_model,
+                )
+            if not text_val:
+                await websocket.send_json({"type": "error", "message": "Could not transcribe any speech. Please try again."})
+                await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                return
+
+            await websocket.send_json({"type": "transcript", "role": "user", "text": text_val})
+            cmd, cmd_arg = detect_voice_command(text_val)
+            if cmd == "stop":
+                await websocket.send_json({"type": "agent_command", "action": "stop"})
+                await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                return
+            if cmd == "agent_task":
+                await websocket.send_json({"type": "agent_command", "action": "start", "goal": cmd_arg})
+                await websocket.send_json({"type": "state", "state": "thinking", "level": 0.25})
+                return
+
+            reply = await generate_with_metadata(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are Aether AI, a concise bilingual assistant for Hindi, English, and Hinglish. "
+                            "Reply in the user's language and keep spoken answers brief."
+                        ),
+                    },
+                    {"role": "user", "content": text_val},
+                ],
+                model or settings.model,
+                temperature=0.3,
+                max_tokens=300,
+                user_id=user_id,
+                feature="chat",
+            )
+            await websocket.send_json({"type": "transcript", "role": "assistant", "text": reply.content})
+
+            lang_code = detect_sarvam_language(reply.content)
+            pcm_b64, out_sr = await sarvam_synthesize(
+                sarvam_key,
+                reply.content,
+                base_url=sarvam_base_url,
+                language_code=lang_code,
+                model=settings.sarvam_tts_model,
+            )
+            ttfa_ms = int((time.perf_counter() - started) * 1000)
+            logger.info("sarvam_ttfa_ms=%d out_rate=%d", ttfa_ms, out_sr)
+            await websocket.send_json({"type": "metrics", "ttfa_ms": ttfa_ms})
+            await websocket.send_json({"type": "state", "state": "speaking", "level": 0.65})
+            await websocket.send_json({"type": "audio", "data": pcm_b64, "sample_rate": out_sr})
+            await websocket.send_json({"type": "turn_complete"})
+            await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+        except asyncio.CancelledError:
+            raise
+        except (SarvamVoiceError, ModelUnavailable) as exc:
+            safe_msg = str(exc).replace(sarvam_key, "[redacted]")[:220]
+            logger.warning("sarvam_turn_error message=%s", safe_msg)
+            await websocket.send_json({"type": "error", "message": safe_msg})
+            await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            msg = json.loads(raw)
+            mtype = msg.get("type")
+            if mtype == "audio" and msg.get("data"):
+                level = float(msg.get("level", 0.0))
+                sample_rate = int(msg.get("sample_rate", 16000))
+                chunk = base64.b64decode(str(msg["data"]), validate=False)
+                if len(audio_buf) + len(chunk) <= _SARVAM_MAX_AUDIO_BYTES:
+                    audio_buf.extend(chunk)
+                audio_chunks += 1
+                if audio_chunks == 1 or audio_chunks % 20 == 0:
+                    logger.info("sarvam_client_audio chunks=%d total_bytes=%d rate=%d", audio_chunks, len(audio_buf), sample_rate)
+                await websocket.send_json({"type": "state", "state": "listening", "level": min(max(level, 0.0), 1.0)})
+            elif mtype == "stop_listening":
+                logger.info("sarvam_client_event type=stop_listening chunks=%d total_bytes=%d", audio_chunks, len(audio_buf))
+                if not audio_buf:
+                    await websocket.send_json({"type": "error", "message": "No microphone audio reached the server."})
+                    await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                    continue
+                pcm = bytes(audio_buf)
+                sr = sample_rate
+                audio_buf.clear()
+                audio_chunks = 0
+                await _cancel_turn()
+                await websocket.send_json({"type": "state", "state": "thinking", "level": 0.2})
+                in_flight = asyncio.create_task(_run_turn(None, pcm, sr))
+            elif mtype == "text" and msg.get("text"):
+                text_val = str(msg["text"]).strip()
+                if text_val:
+                    logger.info("sarvam_client_event type=text chars=%d", len(text_val))
+                    await _cancel_turn()
+                    await websocket.send_json({"type": "state", "state": "thinking", "level": 0.2})
+                    in_flight = asyncio.create_task(_run_turn(text_val, b"", sample_rate))
+            elif mtype == "interrupt":
+                logger.info("sarvam_client_event type=interrupt")
+                audio_buf.clear()
+                audio_chunks = 0
+                await _cancel_turn()
+                await websocket.send_json({"type": "interrupted"})
+                await websocket.send_json({"type": "state", "state": "listening", "level": 0.0})
+    except WebSocketDisconnect:
+        await _cancel_turn()

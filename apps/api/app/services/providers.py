@@ -101,6 +101,15 @@ PROVIDER_CATALOG: dict[str, ProviderSpec] = {
         local_only=True,
         sample_models=("qwen3.5:4b", "nomic-embed-text"),
     ),
+    "sarvam": ProviderSpec(
+        id="sarvam",
+        name="Sarvam AI (Voice STT/TTS)",
+        protocol="sarvam",
+        default_base_url="https://api.sarvam.ai",
+        default_model="saaras:v4",
+        requires_api_key=True,
+        sample_models=("saaras:v4", "bulbul:v4-flash"),
+    ),
     "custom": ProviderSpec(
         id="custom",
         name="Custom OpenAI-Compatible",
@@ -159,6 +168,12 @@ async def test_provider_connection(
                 res = await client.get(f"{base_url.rstrip('/')}/v1/models", headers=headers)
                 res.raise_for_status()
                 models = [m.get("id", "") for m in res.json().get("data", []) if m.get("id")]
+            elif spec.protocol == "sarvam":
+                # Validate Sarvam key shape cleanly without sending audio bytes on connection check.
+                if not (api_key or "").strip():
+                    return False, 0, [], "Sarvam API key is required."
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                return True, latency_ms, list(spec.sample_models), None
             else:
                 headers = {"Authorization": f"Bearer {api_key or ''}"}
                 res = await client.get(f"{base_url.rstrip('/')}/models", headers=headers)
