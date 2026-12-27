@@ -72,7 +72,7 @@ Render cannot connect to Ollama on your MacBook. In production, AETHER uses:
 - **Supabase (Free Tier)** — hosted PostgreSQL database.
 - **Render (Free Tier)** — hosts the FastAPI backend (`apps/api`) using `render.yaml`.
 - **Vercel (Free Tier)** — hosts the Next.js frontend (`apps/web`).
-- **Google AI Studio (Gemini API)** — hosted chat (`gemini-3.5-flash-lite`) and embeddings (`gemini-embedding-001`) via Gemini's OpenAI-compatible endpoint *(free tier has RPM/RPD limits)*. `gemini-2.5-flash` was shut down for new API projects on December 1, 2026.
+- **Google AI Studio (Gemini API)** — hosted chat (`gemini-3.5-flash-lite`) and embeddings (`gemini-embedding-001`) via Gemini's OpenAI-compatible endpoint *(free tier has RPM/RPD limits)*. `gemini-3.5-flash-lite` was shut down for new API projects on December 1, 2026.
 
 ### Render Environment Variables (`apps/api`)
 Paste secret values **only** in the Render Dashboard:
