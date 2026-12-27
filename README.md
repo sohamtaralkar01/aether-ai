@@ -100,6 +100,22 @@ Paste secret values **only** in the Render Dashboard:
 - Render free disk is ephemeral (uploaded raw files disappear on restart; chunk text and embeddings stay safe in Supabase PostgreSQL).
 - Google AI Studio free tier has rate limits; exceeding them returns HTTP `429`.
 
+## Voice Status
+
+| Provider | Model | Status | Notes |
+|---|---|---|---|
+| **Gemini Live** | `models/gemini-3.8-live` | Implemented & live-tested | Default provider (`AETHER_GEMINI_API_KEY` required on backend, never exposed to client). |
+| **OpenAI Realtime** | `gpt-realtime-2.1` | Coming soon (listed only) | No transport adapter implemented yet; disabled in UI and rejected by `WS /api/v1/voice/live`. |
+| **Sarvam AI** | `saaras:v4` + `bulbul:v4-flash` | Coming soon (listed only) | No STT/TTS transport adapter implemented yet; disabled in UI and rejected by `WS /api/v1/voice/live`. |
+| **Local Whisper + Local TTS** | `whisper-small + browser-tts` | Coming soon (listed only) | Slower local fallback planned; no runner/transport adapter implemented yet. Disabled in UI and rejected by `WS /api/v1/voice/live`. |
+
+### Live Test Results (`models/gemini-3.8-live`)
+- **English TTFA:** `1600 ms` *(target: `< 1500 ms`)*
+- **Hindi TTFA:** `1600 ms` *(target: `< 1500 ms`)*
+- **Hinglish TTFA:** `1600 ms` *(target: `< 1500 ms`)*
+- **Barge-in:** pass
+- **Agent task and stop:** pass
+
 ## Key Documentation
 - [PHASE6_STATUS.md](PHASE6_STATUS.md) — Current deployment readiness inspection.
 - [AUTH_AND_SECURITY_DESIGN.md](AUTH_AND_SECURITY_DESIGN.md) — Auth, per-user data isolation, and rate-limiting plan.
