@@ -255,3 +255,73 @@ def test_byok_anthropic_protocol_and_chat_endpoint_rejection(monkeypatch):
         )
         assert chat_res.status_code == 503
         assert "no active byok api key" in chat_res.json()["detail"].lower()
+
+
+def test_byok_gemini_only_key_works_for_chat_agent_and_research(monkeypatch):
+    monkeypatch.setattr(settings, "encryption_key", "strong-encryption-key-for-gemini-only-12")
+    monkeypatch.setattr(settings, "openai_api_key", "sk-GLOBAL-DO-NOT-USE-99999")
+    monkeypatch.setattr(settings, "openai_base_url", "https://generativelanguage.googleapis.com/v1beta/openai")
+    monkeypatch.setattr(settings, "openai_model", "gemini-3.5-flash")
+    monkeypatch.setattr(settings, "max_retries", 0)
+
+    seen_auth: list[str] = []
+
+    class FakeGeminiClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            seen_auth.append((headers or {}).get("Authorization", ""))
+            req = httpx.Request("POST", url)
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "choices": [{"message": {"content": "gemini-ok"}}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+                },
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeGeminiClient)
+    asyncio.run(database.init_db())
+    user_id = "user-gemini-only"
+    gemini_key = "AIzaUSER-GEMINI-ONLY-44444"
+    asyncio.run(
+        _seed_provider_config(
+            user_id=user_id,
+            provider="gemini",
+            api_key=gemini_key,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        )
+    )
+
+    for feature in ("chat", "agent", "research"):
+        res = asyncio.run(
+            generate_with_metadata(
+                [{"role": "user", "content": "hi"}],
+                "openai:gemini-3.5-flash",
+                user_id=user_id,
+                feature=feature,
+            )
+        )
+        assert res.content == "gemini-ok"
+        assert res.provider == "gemini"
+
+    assert seen_auth == [f"Bearer {gemini_key}"] * 3
+
+    # User without a Gemini key sees the clear Model Hub message.
+    with pytest.raises(ModelUnavailable, match="Add your own API key in Model Hub"):
+        asyncio.run(
+            generate_with_metadata(
+                [{"role": "user", "content": "hi"}],
+                "openai:gemini-3.5-flash",
+                user_id="user-no-gemini-key",
+                feature="chat",
+            )
+        )

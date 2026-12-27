@@ -372,6 +372,8 @@ def _resolve_provider(model_name: str) -> tuple[str, str]:
         prefix_lower = prefix.strip().lower()
         if prefix_lower == "ollama":
             return "ollama", rest
+        if prefix_lower == "openai" and rest.strip().lower().startswith("gemini"):
+            return "gemini", rest
         if prefix_lower in _HOSTED_PROVIDER_PREFIXES:
             return prefix_lower, rest
     if settings.openai_configured and model_name == settings.openai_model:
