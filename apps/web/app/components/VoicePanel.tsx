@@ -605,28 +605,12 @@ export default function VoicePanel({
           <label className="budget-label" style={{ marginBottom: 12, width: "100%", justifyContent: "space-between" }}>
             <span>Voice Provider</span>
             <select
-              value={selectedProvider}
-              onChange={(e) => {
-                if (connected || micActive) disconnect();
-                setSelectedProvider(e.target.value);
-                setError("");
-              }}
+              value="gemini_live"
+              onChange={() => {}}
               aria-label="Select voice provider"
-              style={{ maxWidth: 270 }}
+              style={{ maxWidth: 220 }}
             >
-              {providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-              {providers.length === 0 && (
-                <>
-                  <option value="gemini_live">Gemini Live</option>
-                  <option value="openai_realtime">OpenAI Realtime (untested)</option>
-                  <option value="sarvam">Sarvam AI (untested)</option>
-                  <option value="local_whisper">Local Whisper + TTS (slower, untested)</option>
-                </>
-              )}
+              <option value="gemini_live">Gemini Live</option>
             </select>
           </label>
 
