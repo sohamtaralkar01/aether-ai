@@ -1406,6 +1406,9 @@ code, pre, .mono {
 
 /* ── Phase 3 Deep Indigo Space Stage Shell (#0C0A24) ──────────────────────── */
 .aether-stage-root {
+  --font-space-grotesk: "Space Grotesk";
+  --font-inter: "Inter";
+  --font-devanagari: "Noto Sans Devanagari";
   --ae-bg: #0C0A24;
   --ae-surface: #181440;
   --ae-surface-2: #201B52;
