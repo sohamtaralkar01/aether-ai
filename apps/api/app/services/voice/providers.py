@@ -1,7 +1,7 @@
 """Swappable voice provider registry (Phase 2 Step 4).
 
 Transport status:
-- Gemini Live (models/gemini-live-2.5-flash-native-audio): implemented, not live-tested
+- Gemini Live (models/gemini-3.8-live): implemented and live-tested
 - OpenAI Realtime (gpt-realtime-2.1): coming soon — listed only, no transport adapter yet
 - Sarvam AI (saaras:v4 + bulbul:v4-flash): coming soon — listed only, no transport adapter yet
 - Local Whisper + Local TTS: coming soon — listed only, no local STT runner/transport yet
@@ -29,7 +29,7 @@ def list_voice_providers() -> list[dict]:
             "languages": ["en", "hi", "hinglish"],
             "configured": settings.voice_configured,
             "supported": True,
-            "status": "implemented_untested",
+            "status": "implemented_tested",
             "latency_tier": "realtime (<1.5s target)",
             "is_default": settings.voice_provider == "gemini_live" or settings.voice_provider not in SUPPORTED_VOICE_PROVIDERS,
         },

@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     # Phase 2 Voice (server-side keys only, never exposed to frontend)
     gemini_api_key: str = ""
     voice_provider: str = "gemini_live"
-    gemini_live_model: str = "models/gemini-live-2.5-flash-native-audio"
+    gemini_live_model: str = "models/gemini-3.8-live"
     openai_realtime_api_key: str = ""
     openai_realtime_model: str = "gpt-realtime-2.1"
     sarvam_api_key: str = ""

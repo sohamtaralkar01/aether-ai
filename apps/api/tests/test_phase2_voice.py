@@ -10,8 +10,8 @@ from app.services.voice import (
 
 
 def test_gemini_live_payload_builders():
-    setup = build_setup_payload("gemini-live-2.5-flash-native-audio")
-    assert setup["setup"]["model"] == "models/gemini-live-2.5-flash-native-audio"
+    setup = build_setup_payload("gemini-3.8-live")
+    assert setup["setup"]["model"] == "models/gemini-3.8-live"
     assert "AUDIO" in setup["setup"]["generationConfig"]["responseModalities"]
     assert "Hindi" in BILINGUAL_SYSTEM_INSTRUCTION
     assert "Hinglish" in BILINGUAL_SYSTEM_INSTRUCTION

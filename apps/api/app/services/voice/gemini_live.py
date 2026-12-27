@@ -2,7 +2,7 @@
 
 Model name & endpoint checked against Google Gemini Live API docs:
 - Endpoint: wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent
-- Default model: models/gemini-live-2.5-flash-native-audio
+- Default model: models/gemini-3.8-live
 - Audio: PCM 16-bit little-endian (16 kHz input, 24 kHz output)
 """
 
