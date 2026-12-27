@@ -83,6 +83,8 @@ export default function VoicePanel({
   const [voiceMode, setVoiceMode] = useState<VoiceMode>("push_to_talk");
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const [audioLevel, setAudioLevel] = useState(0);
+  const [sentChunks, setSentChunks] = useState(0);
+  const [sentBytes, setSentBytes] = useState(0);
   const [ttfaMs, setTtfaMs] = useState<number | null>(null);
   const [micDenied, setMicDenied] = useState(false);
   const [micActive, setMicActive] = useState(false);
@@ -203,9 +205,26 @@ export default function VoicePanel({
   const micActiveRef = useRef(false);
   const startingMicRef = useRef(false);
   const holdCanceledRef = useRef(false);
+  const thinkingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     voiceStateRef.current = voiceState;
+    if (thinkingTimerRef.current) {
+      clearTimeout(thinkingTimerRef.current);
+      thinkingTimerRef.current = null;
+    }
+    if (voiceState === "thinking") {
+      thinkingTimerRef.current = setTimeout(() => {
+        setVoiceState("idle");
+        setError("No response arrived from Gemini Live within 12s after audio ended. Check backend logs for safe chunk/byte counts.");
+      }, 12000);
+    }
+    return () => {
+      if (thinkingTimerRef.current) {
+        clearTimeout(thinkingTimerRef.current);
+        thinkingTimerRef.current = null;
+      }
+    };
   }, [voiceState]);
 
   useEffect(() => {
@@ -375,6 +394,8 @@ export default function VoicePanel({
     holdCanceledRef.current = false;
     startingMicRef.current = true;
     turnSentRef.current = false;
+    setSentChunks(0);
+    setSentBytes(0);
 
     // Pre-warm output AudioContext inside user gesture so browser autoplay never mutes replies.
     if (!outCtxRef.current) {
@@ -446,7 +467,10 @@ export default function VoicePanel({
               clearTimeout(silenceTimerRef.current);
               silenceTimerRef.current = null;
             }
-            ws.send(JSON.stringify({ type: "audio", data: float32ToPcm16Base64(input), sample_rate: 16000, level: rms }));
+            const pcmB64 = float32ToPcm16Base64(input);
+            setSentChunks((c) => c + 1);
+            setSentBytes((b) => b + input.length * 2);
+            ws.send(JSON.stringify({ type: "audio", data: pcmB64, sample_rate: 16000, level: rms }));
           } else if (!turnSentRef.current && !silenceTimerRef.current && voiceStateRef.current === "listening") {
             silenceTimerRef.current = setTimeout(() => {
               turnSentRef.current = true;
@@ -455,7 +479,10 @@ export default function VoicePanel({
             }, 900);
           }
         } else {
-          ws.send(JSON.stringify({ type: "audio", data: float32ToPcm16Base64(input), sample_rate: 16000, level: rms }));
+          const pcmB64 = float32ToPcm16Base64(input);
+          setSentChunks((c) => c + 1);
+          setSentBytes((b) => b + input.length * 2);
+          ws.send(JSON.stringify({ type: "audio", data: pcmB64, sample_rate: 16000, level: rms }));
         }
       };
 
@@ -593,6 +620,7 @@ export default function VoicePanel({
 
           <div className="telemetry" style={{ marginBottom: 12 }}>
             <span>Level: <strong>{(audioLevel * 100).toFixed(0)}%</strong></span>
+            <span>Sent: <strong>{sentChunks}</strong> chunks · <strong>{(sentBytes / 1024).toFixed(1)} KB</strong></span>
             <span>
               TTFA:{" "}
               <strong>{ttfaMs !== null ? `${ttfaMs} ms` : "—"}</strong>{" "}

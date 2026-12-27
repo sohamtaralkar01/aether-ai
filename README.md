@@ -48,7 +48,7 @@ flowchart LR
 
 | Provider | Model | Status | Notes |
 |---|---|---|---|
-| **Gemini Live** | `models/gemini-3.8-live` | Implemented & live-tested | Default provider (`AETHER_GEMINI_API_KEY` required on backend, never exposed to client). |
+| **Gemini Live** | `models/gemini-3.8-live` | Text fallback live-tested; mic fix pending retest | Default provider (`AETHER_GEMINI_API_KEY` required on backend, never exposed to client). Switched `realtimeInput` from deprecated `mediaChunks` to typed `audio` format; Push-to-Talk & Hands-Free need real-mic retest. |
 | **OpenAI Realtime** | `gpt-realtime-2.1` | Coming soon (listed only) | No transport adapter implemented yet; disabled in UI and rejected by `WS /api/v1/voice/live`. |
 | **Sarvam AI** | `saaras:v4` + `bulbul:v4-flash` | Coming soon (listed only) | No STT/TTS transport adapter implemented yet; disabled in UI and rejected by `WS /api/v1/voice/live`. |
 | **Local Whisper + Local TTS** | `whisper-small + browser-tts` | Coming soon (listed only) | Slower local fallback planned; no runner/transport adapter implemented yet. Disabled in UI and rejected by `WS /api/v1/voice/live`. |

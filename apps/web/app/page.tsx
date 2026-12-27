@@ -1211,22 +1211,6 @@ export default function Home() {
                 {runningTasksCount} active
               </span>
             )}
-            <div className="model-pill">
-              <span className={`status-dot ${models.length > 0 || geminiOnline ? "online" : "offline"}`} />
-              <select
-                className="model-select"
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-                aria-label="Select active model"
-              >
-                {models.length === 0 && <option value="">No models detected</option>}
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}{m.size_gb ? ` (${m.size_gb} GB)` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
           </div>
         </header>
 
@@ -1238,7 +1222,6 @@ export default function Home() {
                 <h2>Dashboard</h2>
                 <p>Live workspace telemetry pulled directly from your authenticated database session.</p>
               </div>
-              <button className="run-button" onClick={newChat}><Plus size={14} /> New Chat</button>
             </div>
 
             <div className="kpi-grid">

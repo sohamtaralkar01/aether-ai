@@ -1,8 +1,12 @@
 import asyncio
+import base64
 import json
+import logging
 import time
 import websockets
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
+
+logger = logging.getLogger("aether.voice")
 from sqlalchemy import select
 from .. import database
 from ..config import settings
@@ -128,22 +132,42 @@ async def voice_live_ws(
                 return
 
             await websocket.send_json({"type": "ready", "model": settings.gemini_live_model})
+            logger.info("voice_session_ready model=%s", settings.gemini_live_model)
             turn_started_at: float | None = None
             ttfa_sent = False
+            turn_audio_chunks = 0
+            turn_audio_bytes = 0
 
             async def client_to_upstream() -> None:
-                nonlocal turn_started_at, ttfa_sent
+                nonlocal turn_started_at, ttfa_sent, turn_audio_chunks, turn_audio_bytes
                 while True:
                     raw = await websocket.receive_text()
                     msg = json.loads(raw)
                     mtype = msg.get("type")
                     if mtype == "audio" and msg.get("data"):
                         level = float(msg.get("level", 0.0))
+                        sample_rate = int(msg.get("sample_rate", 16000))
+                        b64_data = str(msg["data"])
+                        try:
+                            pcm_bytes = len(base64.b64decode(b64_data, validate=False))
+                        except Exception:
+                            pcm_bytes = 0
+                        turn_audio_chunks += 1
+                        turn_audio_bytes += pcm_bytes
+                        if turn_audio_chunks == 1 or turn_audio_chunks % 20 == 0:
+                            logger.info(
+                                "voice_client_audio chunks=%d total_bytes=%d chunk_bytes=%d rate=%d",
+                                turn_audio_chunks,
+                                turn_audio_bytes,
+                                pcm_bytes,
+                                sample_rate,
+                            )
                         await websocket.send_json({"type": "state", "state": "listening", "level": min(max(level, 0.0), 1.0)})
-                        await upstream.send(json.dumps(build_audio_input_payload(msg["data"], int(msg.get("sample_rate", 16000)))))
+                        await upstream.send(json.dumps(build_audio_input_payload(b64_data, sample_rate)))
                     elif mtype == "text" and msg.get("text"):
                         text_val = str(msg["text"]).strip()
                         if text_val:
+                            logger.info("voice_client_event type=text chars=%d", len(text_val))
                             cmd, cmd_arg = detect_voice_command(text_val)
                             if cmd == "stop":
                                 await websocket.send_json({"type": "transcript", "role": "user", "text": text_val})
@@ -160,11 +184,30 @@ async def voice_live_ws(
                                 await websocket.send_json({"type": "state", "state": "thinking", "level": 0.2})
                                 await upstream.send(json.dumps(build_text_input_payload(text_val)))
                     elif mtype == "stop_listening":
+                        logger.info(
+                            "voice_client_event type=stop_listening chunks=%d total_bytes=%d",
+                            turn_audio_chunks,
+                            turn_audio_bytes,
+                        )
+                        if turn_audio_chunks == 0 or turn_audio_bytes == 0:
+                            await websocket.send_json(
+                                {
+                                    "type": "error",
+                                    "message": "No microphone audio reached the server. Check your input device and try again.",
+                                }
+                            )
+                            await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                            continue
+                        turn_audio_chunks = 0
+                        turn_audio_bytes = 0
                         turn_started_at = time.perf_counter()
                         ttfa_sent = False
                         await websocket.send_json({"type": "state", "state": "thinking", "level": 0.15})
                         await upstream.send(json.dumps(build_audio_stream_end_payload()))
                     elif mtype == "interrupt":
+                        logger.info("voice_client_event type=interrupt")
+                        turn_audio_chunks = 0
+                        turn_audio_bytes = 0
                         turn_started_at = time.perf_counter()
                         ttfa_sent = False
                         await websocket.send_json({"type": "interrupted"})
@@ -174,7 +217,15 @@ async def voice_live_ws(
                 nonlocal turn_started_at, ttfa_sent
                 async for raw in upstream:
                     data = json.loads(raw) if isinstance(raw, (str, bytes)) else {}
+                    if "error" in data:
+                        err_msg = str((data.get("error") or {}).get("message", "Upstream error")).replace(api_key, "[redacted]")[:220]
+                        logger.warning("voice_upstream_error message=%s", err_msg)
+                        await websocket.send_json({"type": "error", "message": err_msg})
+                        await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                        continue
                     sc = data.get("serverContent") or {}
+                    if sc:
+                        logger.info("voice_upstream_event keys=%s", ",".join(sorted(sc.keys())))
                     if sc.get("interrupted"):
                         await websocket.send_json({"type": "interrupted"})
                         await websocket.send_json({"type": "state", "state": "listening", "level": 0.0})
@@ -194,6 +245,7 @@ async def voice_live_ws(
                             if turn_started_at is not None and not ttfa_sent:
                                 ttfa_ms = int((time.perf_counter() - turn_started_at) * 1000)
                                 ttfa_sent = True
+                                logger.info("voice_ttfa_ms=%d", ttfa_ms)
                                 await websocket.send_json({"type": "metrics", "ttfa_ms": ttfa_ms})
                             await websocket.send_json({"type": "state", "state": "speaking", "level": 0.65})
                             await websocket.send_json(
@@ -204,6 +256,7 @@ async def voice_live_ws(
                                 {"type": "transcript", "role": "assistant", "text": part["text"]}
                             )
                     if sc.get("turnComplete"):
+                        logger.info("voice_upstream_event type=turnComplete")
                         turn_started_at = None
                         ttfa_sent = False
                         await websocket.send_json({"type": "turn_complete"})

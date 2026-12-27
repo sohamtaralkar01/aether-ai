@@ -50,14 +50,13 @@ def build_setup_payload(model: str | None = None) -> dict:
 
 
 def build_audio_input_payload(pcm16_b64: str, sample_rate: int = 16000) -> dict:
+    # Uses the current Gemini Live API typed `audio` field (not deprecated `mediaChunks`).
     return {
         "realtimeInput": {
-            "mediaChunks": [
-                {
-                    "mimeType": f"audio/pcm;rate={sample_rate}",
-                    "data": pcm16_b64,
-                }
-            ]
+            "audio": {
+                "mimeType": f"audio/pcm;rate={sample_rate}",
+                "data": pcm16_b64,
+            }
         }
     }
 

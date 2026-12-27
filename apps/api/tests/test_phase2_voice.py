@@ -17,7 +17,11 @@ def test_gemini_live_payload_builders():
     assert "Hindi" in BILINGUAL_SYSTEM_INSTRUCTION
     assert "Hinglish" in BILINGUAL_SYSTEM_INSTRUCTION
     audio_msg = build_audio_input_payload("AAAA", 16000)
-    assert audio_msg["realtimeInput"]["mediaChunks"][0]["mimeType"] == "audio/pcm;rate=16000"
+    assert "mediaChunks" not in audio_msg["realtimeInput"]
+    assert audio_msg["realtimeInput"]["audio"] == {
+        "mimeType": "audio/pcm;rate=16000",
+        "data": "AAAA",
+    }
     end_msg = build_audio_stream_end_payload()
     assert end_msg == {"realtimeInput": {"audioStreamEnd": True}}
     text_msg = build_text_input_payload("Namaste")
