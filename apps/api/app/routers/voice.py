@@ -454,3 +454,306 @@ async def voice_sarvam_ws(
                 await websocket.send_json({"type": "state", "state": "listening", "level": 0.0})
     except WebSocketDisconnect:
         await _cancel_turn()
+
+
+@router.websocket("/openai/live")
+async def voice_openai_realtime_ws(
+    websocket: WebSocket,
+    token: str | None = Query(default=None),
+):
+    """OpenAI Realtime API relay (BYOK only — uses the signed-in user's Model Hub OpenAI key).
+
+    Kept behind its own endpoint while OpenAI Realtime remains "coming soon" in the UI until real-mic verified.
+    """
+    from ..services.voice.openai_realtime import (
+        OpenAIRealtimeError,
+        build_openai_audio_append,
+        build_openai_audio_commit,
+        build_openai_realtime_headers,
+        build_openai_realtime_ws_url,
+        build_openai_response_cancel,
+        build_openai_response_create,
+        build_openai_session_update,
+        build_openai_text_item,
+        resolve_user_openai_key,
+    )
+
+    user_id = "local-dev-user"
+    if settings.auth_required:
+        payload = decode_access_token(token or "")
+        if not payload or not payload.get("sub"):
+            await websocket.close(code=4401, reason="Authentication required")
+            return
+        user_id = str(payload["sub"])
+
+    await websocket.accept()
+    try:
+        api_key = await resolve_user_openai_key(user_id)
+    except OpenAIRealtimeError as exc:
+        await websocket.send_json({"type": "error", "message": str(exc)})
+        await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+        await websocket.close(code=1008)
+        return
+
+    ws_url = build_openai_realtime_ws_url(settings.openai_realtime_model)
+    headers = build_openai_realtime_headers(api_key)
+    await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+
+    try:
+        async with websockets.connect(ws_url, additional_headers=headers, max_size=4 * 1024 * 1024) as upstream:
+            await upstream.send(json.dumps(build_openai_session_update()))
+            await websocket.send_json({"type": "ready", "provider": "openai_realtime", "model": settings.openai_realtime_model})
+            logger.info("openai_realtime_session_ready model=%s", settings.openai_realtime_model)
+
+            turn_started_at: float | None = None
+            ttfa_sent = False
+            turn_audio_chunks = 0
+            turn_audio_bytes = 0
+
+            async def client_to_upstream() -> None:
+                nonlocal turn_started_at, ttfa_sent, turn_audio_chunks, turn_audio_bytes
+                while True:
+                    raw = await websocket.receive_text()
+                    msg = json.loads(raw)
+                    mtype = msg.get("type")
+                    if mtype == "audio" and msg.get("data"):
+                        level = float(msg.get("level", 0.0))
+                        b64_data = str(msg["data"])
+                        try:
+                            pcm_bytes = len(base64.b64decode(b64_data, validate=False))
+                        except Exception:
+                            pcm_bytes = 0
+                        turn_audio_chunks += 1
+                        turn_audio_bytes += pcm_bytes
+                        if turn_audio_chunks == 1 or turn_audio_chunks % 20 == 0:
+                            logger.info(
+                                "openai_client_audio chunks=%d total_bytes=%d",
+                                turn_audio_chunks,
+                                turn_audio_bytes,
+                            )
+                        await websocket.send_json({"type": "state", "state": "listening", "level": min(max(level, 0.0), 1.0)})
+                        await upstream.send(json.dumps(build_openai_audio_append(b64_data)))
+                    elif mtype == "text" and msg.get("text"):
+                        text_val = str(msg["text"]).strip()
+                        if text_val:
+                            cmd, cmd_arg = detect_voice_command(text_val)
+                            await websocket.send_json({"type": "transcript", "role": "user", "text": text_val})
+                            if cmd == "stop":
+                                await websocket.send_json({"type": "agent_command", "action": "stop"})
+                                await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                            elif cmd == "agent_task":
+                                await websocket.send_json({"type": "agent_command", "action": "start", "goal": cmd_arg})
+                                await websocket.send_json({"type": "state", "state": "thinking", "level": 0.25})
+                            else:
+                                turn_started_at = time.perf_counter()
+                                ttfa_sent = False
+                                await websocket.send_json({"type": "state", "state": "thinking", "level": 0.2})
+                                await upstream.send(json.dumps(build_openai_text_item(text_val)))
+                                await upstream.send(json.dumps(build_openai_response_create()))
+                    elif mtype == "stop_listening":
+                        logger.info(
+                            "openai_client_event type=stop_listening chunks=%d total_bytes=%d",
+                            turn_audio_chunks,
+                            turn_audio_bytes,
+                        )
+                        if turn_audio_chunks == 0 or turn_audio_bytes == 0:
+                            await websocket.send_json({"type": "error", "message": "No microphone audio reached the server."})
+                            await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                            continue
+                        turn_audio_chunks = 0
+                        turn_audio_bytes = 0
+                        turn_started_at = time.perf_counter()
+                        ttfa_sent = False
+                        await websocket.send_json({"type": "state", "state": "thinking", "level": 0.2})
+                        await upstream.send(json.dumps(build_openai_audio_commit()))
+                        await upstream.send(json.dumps(build_openai_response_create()))
+                    elif mtype == "interrupt":
+                        logger.info("openai_client_event type=interrupt")
+                        turn_audio_chunks = 0
+                        turn_audio_bytes = 0
+                        await upstream.send(json.dumps(build_openai_response_cancel()))
+                        await websocket.send_json({"type": "interrupted"})
+                        await websocket.send_json({"type": "state", "state": "listening", "level": 0.0})
+
+            async def upstream_to_client() -> None:
+                nonlocal turn_started_at, ttfa_sent
+                async for raw in upstream:
+                    data = json.loads(raw) if isinstance(raw, (str, bytes)) else {}
+                    etype = str(data.get("type", ""))
+                    if etype == "error":
+                        err_msg = str((data.get("error") or {}).get("message", "OpenAI Realtime error")).replace(api_key, "[redacted]")[:220]
+                        logger.warning("openai_upstream_error message=%s", err_msg)
+                        await websocket.send_json({"type": "error", "message": err_msg})
+                        await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                    elif etype == "response.audio.delta" and data.get("delta"):
+                        if turn_started_at is not None and not ttfa_sent:
+                            ttfa_ms = int((time.perf_counter() - turn_started_at) * 1000)
+                            ttfa_sent = True
+                            logger.info("openai_ttfa_ms=%d", ttfa_ms)
+                            await websocket.send_json({"type": "metrics", "ttfa_ms": ttfa_ms})
+                        await websocket.send_json({"type": "state", "state": "speaking", "level": 0.65})
+                        await websocket.send_json({"type": "audio", "data": data["delta"], "sample_rate": 24000})
+                    elif etype == "response.audio_transcript.done" and data.get("transcript"):
+                        await websocket.send_json({"type": "transcript", "role": "assistant", "text": data["transcript"]})
+                    elif etype == "conversation.item.input_audio_transcription.completed" and data.get("transcript"):
+                        await websocket.send_json({"type": "transcript", "role": "user", "text": data["transcript"]})
+                    elif etype == "response.done":
+                        turn_started_at = None
+                        ttfa_sent = False
+                        await websocket.send_json({"type": "turn_complete"})
+                        await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+
+            tasks = [
+                asyncio.create_task(client_to_upstream()),
+                asyncio.create_task(upstream_to_client()),
+            ]
+            _done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for p in pending:
+                p.cancel()
+    except WebSocketDisconnect:
+        return
+    except Exception as exc:
+        safe_msg = str(exc).replace(api_key, "[redacted]")[:220]
+        try:
+            await websocket.send_json({"type": "error", "message": f"OpenAI Realtime error: {type(exc).__name__} {safe_msg}".strip()})
+            await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+        except Exception:
+            pass
+
+
+@router.websocket("/local/live")
+async def voice_local_whisper_ws(
+    websocket: WebSocket,
+    token: str | None = Query(default=None),
+    model: str | None = Query(default=None),
+):
+    """Local Whisper STT + Ollama LLM + browser TTS fallback (slower, local dev only)."""
+    from ..services.model_gateway import ModelUnavailable, generate_with_metadata
+    from ..services.voice.local_whisper import (
+        LocalWhisperUnavailable,
+        detect_local_whisper_backend,
+        transcribe_pcm16_local,
+    )
+
+    user_id = "local-dev-user"
+    if settings.auth_required:
+        payload = decode_access_token(token or "")
+        if not payload or not payload.get("sub"):
+            await websocket.close(code=4401, reason="Authentication required")
+            return
+        user_id = str(payload["sub"])
+
+    await websocket.accept()
+    backend = detect_local_whisper_backend()
+    if not backend:
+        await websocket.send_json(
+            {
+                "type": "error",
+                "message": "Local Whisper is not installed (or unavailable in production). Install optional `faster-whisper` locally on Apple Silicon.",
+            }
+        )
+        await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+        await websocket.close(code=1008)
+        return
+
+    await websocket.send_json({"type": "ready", "provider": "local_whisper", "model": f"{backend}-small"})
+    await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+
+    audio_buf = bytearray()
+    audio_chunks = 0
+    sample_rate = 16000
+    in_flight: asyncio.Task | None = None
+
+    async def _cancel_turn() -> None:
+        nonlocal in_flight
+        if in_flight and not in_flight.done():
+            in_flight.cancel()
+            try:
+                await in_flight
+            except asyncio.CancelledError:
+                pass
+        in_flight = None
+
+    async def _run_turn(user_text: str | None, pcm_bytes: bytes, sr: int) -> None:
+        started = time.perf_counter()
+        try:
+            text_val = (user_text or "").strip()
+            if not text_val:
+                text_val = await asyncio.to_thread(transcribe_pcm16_local, pcm_bytes, sr, "small")
+            if not text_val:
+                await websocket.send_json({"type": "error", "message": "Local Whisper heard no speech."})
+                await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                return
+
+            await websocket.send_json({"type": "transcript", "role": "user", "text": text_val})
+            cmd, cmd_arg = detect_voice_command(text_val)
+            if cmd == "stop":
+                await websocket.send_json({"type": "agent_command", "action": "stop"})
+                await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                return
+            if cmd == "agent_task":
+                await websocket.send_json({"type": "agent_command", "action": "start", "goal": cmd_arg})
+                await websocket.send_json({"type": "state", "state": "thinking", "level": 0.25})
+                return
+
+            reply = await generate_with_metadata(
+                [{"role": "user", "content": text_val}],
+                model or settings.model,
+                temperature=0.3,
+                max_tokens=250,
+                user_id=user_id,
+                feature="chat",
+            )
+            ttfa_ms = int((time.perf_counter() - started) * 1000)
+            logger.info("local_whisper_ttfa_ms=%d", ttfa_ms)
+            await websocket.send_json({"type": "metrics", "ttfa_ms": ttfa_ms})
+            await websocket.send_json({"type": "transcript", "role": "assistant", "text": reply.content})
+            await websocket.send_json({"type": "state", "state": "speaking", "level": 0.55})
+            # Browser TTS fallback renders `tts_text` via speechSynthesis.
+            await websocket.send_json({"type": "tts_text", "text": reply.content})
+            await websocket.send_json({"type": "turn_complete"})
+            await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+        except asyncio.CancelledError:
+            raise
+        except (LocalWhisperUnavailable, ModelUnavailable) as exc:
+            await websocket.send_json({"type": "error", "message": str(exc)[:220]})
+            await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            msg = json.loads(raw)
+            mtype = msg.get("type")
+            if mtype == "audio" and msg.get("data"):
+                sample_rate = int(msg.get("sample_rate", 16000))
+                chunk = base64.b64decode(str(msg["data"]), validate=False)
+                if len(audio_buf) + len(chunk) <= _SARVAM_MAX_AUDIO_BYTES:
+                    audio_buf.extend(chunk)
+                audio_chunks += 1
+                await websocket.send_json({"type": "state", "state": "listening", "level": min(max(float(msg.get("level", 0.0)), 0.0), 1.0)})
+            elif mtype == "stop_listening":
+                if not audio_buf:
+                    await websocket.send_json({"type": "error", "message": "No microphone audio reached the server."})
+                    await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+                    continue
+                pcm = bytes(audio_buf)
+                sr = sample_rate
+                audio_buf.clear()
+                audio_chunks = 0
+                await _cancel_turn()
+                await websocket.send_json({"type": "state", "state": "thinking", "level": 0.2})
+                in_flight = asyncio.create_task(_run_turn(None, pcm, sr))
+            elif mtype == "text" and msg.get("text"):
+                text_val = str(msg["text"]).strip()
+                if text_val:
+                    await _cancel_turn()
+                    await websocket.send_json({"type": "state", "state": "thinking", "level": 0.2})
+                    in_flight = asyncio.create_task(_run_turn(text_val, b"", sample_rate))
+            elif mtype == "interrupt":
+                audio_buf.clear()
+                audio_chunks = 0
+                await _cancel_turn()
+                await websocket.send_json({"type": "interrupted"})
+                await websocket.send_json({"type": "state", "state": "listening", "level": 0.0})
+    except WebSocketDisconnect:
+        await _cancel_turn()
