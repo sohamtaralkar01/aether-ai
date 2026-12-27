@@ -12,6 +12,7 @@ from .routers.models import router as models_router
 from .routers.platform import router as platform_router
 from .routers.providers import router as providers_router
 from .routers.research import router as research_router
+from .routers.voice import router as voice_router
 from .routers.workspaces import router as workspaces_router
 
 
@@ -51,6 +52,7 @@ app.include_router(agents_router)
 app.include_router(knowledge_router)
 app.include_router(research_router)
 app.include_router(automation_router)
+app.include_router(voice_router)
 app.include_router(platform_router)
 
 

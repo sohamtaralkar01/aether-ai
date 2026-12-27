@@ -20,6 +20,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  Mic,
   Moon,
   Network,
   Play,
@@ -35,8 +36,11 @@ import {
   Zap,
 } from "lucide-react";
 
+import VoicePanel from "./components/VoicePanel";
+
 type View =
   | "dashboard"
+  | "talk"
   | "chat"
   | "agents"
   | "tasks"
@@ -254,6 +258,7 @@ const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 const VIEW_LABELS: Record<View, string> = {
   dashboard: "Dashboard",
+  talk: "Talk",
   chat: "AI Workspace",
   agents: "Agents",
   tasks: "Tasks",
@@ -1108,6 +1113,9 @@ export default function Home() {
           <button className={`nav-item ${view === "dashboard" ? "active" : ""}`} onClick={() => { navigateTo("dashboard"); loadAnalytics(); loadModels(); }}>
             <LayoutDashboard size={15} /> Dashboard
           </button>
+          <button className={`nav-item ${view === "talk" ? "active" : ""}`} onClick={() => navigateTo("talk")}>
+            <Mic size={15} /> Talk
+          </button>
           <button className={`nav-item ${view === "chat" ? "active" : ""}`} onClick={() => navigateTo("chat")}>
             <Bot size={15} /> AI Workspace
           </button>
@@ -1322,6 +1330,8 @@ export default function Home() {
             </div>
           </div>
         )}
+
+        {view === "talk" && <VoicePanel apiBase={API} apiFetch={apiFetch} />}
 
         {view === "chat" && (
           <div className="chat-area">

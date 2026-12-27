@@ -1,0 +1,611 @@
+"use client";
+
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { Hand, Mic, MicOff, Radio, Send, Square } from "lucide-react";
+
+export type VoiceState = "idle" | "listening" | "thinking" | "speaking";
+export type VoiceMode = "push_to_talk" | "hands_free";
+
+type VoiceProviderInfo = {
+  id: string;
+  name: string;
+  model: string;
+  kind: string;
+  configured: boolean;
+  latency_tier: string;
+  note?: string;
+};
+
+type VoiceConfig = {
+  provider: string;
+  model: string;
+  configured: boolean;
+  barge_in?: boolean;
+  ttfa_target_ms?: number;
+  languages: string[];
+  modes: string[];
+  sample_rate_in: number;
+  sample_rate_out: number;
+};
+
+type TranscriptLine = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+};
+
+function float32ToPcm16Base64(samples: Float32Array): string {
+  const buf = new ArrayBuffer(samples.length * 2);
+  const view = new DataView(buf);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+export default function VoicePanel({
+  apiBase,
+  apiFetch,
+}: {
+  apiBase: string;
+  apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
+}) {
+  const [config, setConfig] = useState<VoiceConfig | null>(null);
+  const [providers, setProviders] = useState<VoiceProviderInfo[]>([]);
+  const [selectedProvider, setSelectedProvider] = useState("gemini_live");
+  const [connected, setConnected] = useState(false);
+  const [voiceMode, setVoiceMode] = useState<VoiceMode>("push_to_talk");
+  const [voiceState, setVoiceState] = useState<VoiceState>("idle");
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [ttfaMs, setTtfaMs] = useState<number | null>(null);
+  const [micDenied, setMicDenied] = useState(false);
+  const [micActive, setMicActive] = useState(false);
+  const [textInput, setTextInput] = useState("");
+  const [error, setError] = useState("");
+  const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
+  const [activeAgentTaskId, setActiveAgentTaskId] = useState<string | null>(null);
+  const [agentStatus, setAgentStatus] = useState<string>("");
+  const [pendingApprovalGoal, setPendingApprovalGoal] = useState<string | null>(null);
+  const [spokenUpdates, setSpokenUpdates] = useState(true);
+  const sseAbortRef = useRef<AbortController | null>(null);
+
+  const speakBrief = useCallback(
+    (text: string) => {
+      if (!spokenUpdates || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text.slice(0, 180));
+        utter.rate = 1.05;
+        window.speechSynthesis.speak(utter);
+      } catch {
+        /* Ignore TTS failure on restricted browsers */
+      }
+    },
+    [spokenUpdates]
+  );
+
+  const cancelActiveAgent = useCallback(async () => {
+    sseAbortRef.current?.abort();
+    sseAbortRef.current = null;
+    if (!activeAgentTaskId) return;
+    await apiFetch(`/api/v1/agents/tasks/${activeAgentTaskId}/cancel`, { method: "POST" });
+    setAgentStatus("cancelled");
+    setActiveAgentTaskId(null);
+    setVoiceState("idle");
+    speakBrief("Task stopped.");
+  }, [activeAgentTaskId, apiFetch, speakBrief]);
+
+  const startAgentFromVoice = useCallback(
+    async (goal: string) => {
+      setPendingApprovalGoal(null);
+      setAgentStatus("queued");
+      setVoiceState("thinking");
+      const res = await apiFetch("/api/v1/agents/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal, max_iterations: 6 }),
+      });
+      if (!res.ok) {
+        setError("Could not start agent task.");
+        setVoiceState("idle");
+        return;
+      }
+      const task = await res.json();
+      setActiveAgentTaskId(task.id);
+      setTranscript((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), role: "assistant", text: `Started agent task: ${goal}` },
+      ]);
+      speakBrief(`Starting agent task: ${goal}`);
+
+      // Stream real SSE progress updates
+      sseAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      sseAbortRef.current = ctrl;
+      const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") || "" : "";
+      fetch(`${apiBase}/api/v1/agents/tasks/${task.id}/stream`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        signal: ctrl.signal,
+      })
+        .then(async (streamRes) => {
+          if (!streamRes.ok || !streamRes.body) return;
+          const reader = streamRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split("\n\n");
+            buffer = blocks.pop() || "";
+            for (const block of blocks) {
+              const dataLine = block.split("\n").find((l) => l.startsWith("data:"));
+              if (!dataLine) continue;
+              const payload = JSON.parse(dataLine.slice(5).trim());
+              if (payload.agent_name && payload.summary) {
+                setAgentStatus(`${payload.agent_name}: ${payload.summary}`);
+                setTranscript((prev) => [
+                  ...prev,
+                  { id: crypto.randomUUID(), role: "assistant", text: `[${payload.agent_name}] ${payload.summary}` },
+                ]);
+                speakBrief(`${payload.agent_name}: ${payload.summary}`);
+              } else if (payload.status) {
+                setAgentStatus(payload.status);
+                setActiveAgentTaskId(null);
+                setVoiceState("idle");
+                speakBrief(`Agent task ${payload.status}.`);
+              }
+            }
+          }
+        })
+        .catch(() => {});
+    },
+    [apiBase, apiFetch, speakBrief]
+  );
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const outCtxRef = useRef<AudioContext | null>(null);
+  const nextTimeRef = useRef(0);
+  const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+  const procRef = useRef<ScriptProcessorNode | null>(null);
+  const voiceStateRef = useRef<VoiceState>("idle");
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const turnSentRef = useRef(false);
+
+  useEffect(() => {
+    voiceStateRef.current = voiceState;
+  }, [voiceState]);
+
+  useEffect(() => {
+    apiFetch("/api/v1/voice/config")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        setConfig(data);
+        if (data?.provider) setSelectedProvider(data.provider);
+      })
+      .catch(() => {});
+    apiFetch("/api/v1/voice/providers")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.providers) setProviders(data.providers);
+      })
+      .catch(() => {});
+  }, [apiFetch]);
+
+  const stopPlayback = useCallback(() => {
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.stop();
+      } catch {
+        /* Already stopped */
+      }
+    }
+    activeSourcesRef.current = [];
+    nextTimeRef.current = 0;
+  }, []);
+
+  const playPcm24k = useCallback((base64: string) => {
+    if (!outCtxRef.current) {
+      outCtxRef.current = new AudioContext({ sampleRate: 24000 });
+    }
+    const ctx = outCtxRef.current;
+    const binary = atob(base64);
+    const len = binary.length;
+    const buf = new ArrayBuffer(len);
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
+    const view = new DataView(buf);
+    const samples = new Float32Array(len / 2);
+    for (let i = 0; i < samples.length; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
+
+    const audioBuffer = ctx.createBuffer(1, samples.length, 24000);
+    audioBuffer.getChannelData(0).set(samples);
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuffer;
+    src.connect(ctx.destination);
+    activeSourcesRef.current.push(src);
+    src.onended = () => {
+      activeSourcesRef.current = activeSourcesRef.current.filter((item) => item !== src);
+    };
+    const startAt = Math.max(ctx.currentTime, nextTimeRef.current);
+    src.start(startAt);
+    nextTimeRef.current = startAt + audioBuffer.duration;
+  }, []);
+
+  const interruptReply = useCallback(() => {
+    stopPlayback();
+    setVoiceState("listening");
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "interrupt" }));
+    }
+  }, [stopPlayback]);
+
+  const stopMic = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    procRef.current?.disconnect();
+    procRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    audioCtxRef.current?.close().catch(() => {});
+    audioCtxRef.current = null;
+    setMicActive(false);
+    setAudioLevel(0);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "stop_listening" }));
+    }
+  }, []);
+
+  const disconnect = useCallback(() => {
+    stopMic();
+    stopPlayback();
+    wsRef.current?.close();
+    wsRef.current = null;
+    setConnected(false);
+    setVoiceState("idle");
+    setAudioLevel(0);
+  }, [stopMic, stopPlayback]);
+
+  useEffect(() => () => disconnect(), [disconnect]);
+
+  const ensureConnected = useCallback(async (): Promise<WebSocket | null> => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return wsRef.current;
+    setError("");
+    const wsBase = apiBase.replace(/^http/, "ws");
+    const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") || "" : "";
+    const ws = new WebSocket(`${wsBase}/api/v1/voice/live?token=${encodeURIComponent(token)}`);
+    wsRef.current = ws;
+
+    return new Promise((resolve) => {
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "ready") {
+            setConnected(true);
+            resolve(ws);
+          } else if (msg.type === "state") {
+            setVoiceState(msg.state);
+            setAudioLevel(typeof msg.level === "number" ? msg.level : 0);
+          } else if (msg.type === "metrics" && typeof msg.ttfa_ms === "number") {
+            setTtfaMs(msg.ttfa_ms);
+          } else if (msg.type === "interrupted") {
+            stopPlayback();
+          } else if (msg.type === "agent_command") {
+            if (msg.action === "stop") {
+              cancelActiveAgent();
+            } else if (msg.action === "start" && msg.goal) {
+              // On-screen approval before starting autonomous multi-agent execution
+              setPendingApprovalGoal(msg.goal);
+              speakBrief("Please approve on screen to run this agent task.");
+            }
+          } else if (msg.type === "transcript" && msg.text) {
+            setTranscript((prev) => [
+              ...prev,
+              { id: crypto.randomUUID(), role: msg.role, text: msg.text },
+            ]);
+          } else if (msg.type === "audio" && msg.data) {
+            playPcm24k(msg.data);
+          } else if (msg.type === "error") {
+            setError(msg.message || "Voice error.");
+            resolve(null);
+          }
+        } catch {
+          /* Ignore malformed frame */
+        }
+      };
+      ws.onerror = () => {
+        setError("Could not connect to voice WebSocket.");
+        setConnected(false);
+        resolve(null);
+      };
+      ws.onclose = () => {
+        setConnected(false);
+        setVoiceState("idle");
+        setAudioLevel(0);
+      };
+    });
+  }, [apiBase, playPcm24k, stopPlayback]);
+
+  async function startMic(handsFree: boolean) {
+    setError("");
+    const ws = await ensureConnected();
+    if (!ws) return;
+    if (voiceStateRef.current === "speaking") {
+      interruptReply();
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      setMicDenied(false);
+      streamRef.current = stream;
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      procRef.current = processor;
+
+      const VAD_THRESHOLD = 0.08;
+      processor.onaudioprocess = (e) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const input = e.inputBuffer.getChannelData(0);
+        let sum = 0;
+        for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+        const rms = Math.min(1, Math.sqrt(sum / input.length) * 4);
+        setAudioLevel(rms);
+
+        if (handsFree) {
+          // Barge-in when user talks over Aether
+          if (rms > VAD_THRESHOLD * 1.4 && voiceStateRef.current === "speaking") {
+            interruptReply();
+          }
+          if (rms > VAD_THRESHOLD) {
+            turnSentRef.current = false;
+            if (silenceTimerRef.current) {
+              clearTimeout(silenceTimerRef.current);
+              silenceTimerRef.current = null;
+            }
+            ws.send(JSON.stringify({ type: "audio", data: float32ToPcm16Base64(input), sample_rate: 16000, level: rms }));
+          } else if (!turnSentRef.current && !silenceTimerRef.current && voiceStateRef.current === "listening") {
+            silenceTimerRef.current = setTimeout(() => {
+              turnSentRef.current = true;
+              silenceTimerRef.current = null;
+              if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "stop_listening" }));
+            }, 900);
+          }
+        } else {
+          ws.send(JSON.stringify({ type: "audio", data: float32ToPcm16Base64(input), sample_rate: 16000, level: rms }));
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(ctx.destination);
+      setMicActive(true);
+      setVoiceState("listening");
+    } catch {
+      setMicDenied(true);
+      setError("Microphone permission denied or unavailable. Use the text fallback below.");
+    }
+  }
+
+  async function sendTextFallback(e: FormEvent) {
+    e.preventDefault();
+    const text = textInput.trim();
+    if (!text) return;
+    setTextInput("");
+    const ws = await ensureConnected();
+    if (!ws) return;
+    if (voiceStateRef.current === "speaking") interruptReply();
+    ws.send(JSON.stringify({ type: "text", text }));
+  }
+
+  const targetMs = config?.ttfa_target_ms ?? 1500;
+
+  return (
+    <div className="studio-area">
+      <div className="studio-header">
+        <div>
+          <div className="eyebrow">GEMINI LIVE · STEP 2 · BARGE-IN & HANDS-FREE</div>
+          <h2>Talk</h2>
+          <p>
+            Switch between Push-to-Talk and Hands-Free (VAD). Interrupt Aether mid-sentence with barge-in.
+            Measured time-to-first-audio (TTFA) is shown honestly below.
+          </p>
+        </div>
+        {connected && (
+          <button className="icon-button" style={{ width: "auto", padding: "0 12px", fontSize: 12 }} onClick={disconnect}>
+            Disconnect
+          </button>
+        )}
+      </div>
+
+      {config && !config.configured && (
+        <div className="error-banner">
+          Gemini Live is not configured on the server. Set <code>AETHER_GEMINI_API_KEY</code> in backend env vars to enable live audio.
+        </div>
+      )}
+      {error && <div className="error-banner">{error}</div>}
+      {pendingApprovalGoal && (
+        <div className="studio-card" style={{ marginBottom: 14, borderColor: "var(--text)" }}>
+          <div className="card-head">
+            <h3>Approval Required Before Running Agents</h3>
+          </div>
+          <p className="muted-copy" style={{ marginBottom: 12, color: "var(--text)" }}>
+            Goal: <strong>{pendingApprovalGoal}</strong>
+          </p>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="run-button" onClick={() => startAgentFromVoice(pendingApprovalGoal)}>
+              Approve &amp; Run
+            </button>
+            <button className="icon-button" style={{ width: "auto", padding: "0 12px", fontSize: 12 }} onClick={() => setPendingApprovalGoal(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {activeAgentTaskId && (
+        <div className="studio-card" style={{ marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <span style={{ fontSize: 12 }}>Agent status: <strong>{agentStatus || "running"}</strong></span>
+            <button className="icon-button" style={{ width: "auto", padding: "0 12px", fontSize: 12 }} onClick={cancelActiveAgent}>
+              Stop Agent
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="studio-grid">
+        <div className="studio-card">
+          <div className="card-head">
+            <h3>Core State</h3>
+            <span className={`badge ${voiceState === "idle" ? "" : "running"}`}>{voiceState}</span>
+          </div>
+
+          <div className="kb-tabs">
+            <button
+              className={voiceMode === "push_to_talk" ? "active" : ""}
+              onClick={() => { if (micActive) stopMic(); setVoiceMode("push_to_talk"); }}
+            >
+              Push-to-Talk
+            </button>
+            <button
+              className={voiceMode === "hands_free" ? "active" : ""}
+              onClick={() => { if (micActive) stopMic(); setVoiceMode("hands_free"); }}
+            >
+              Hands-Free
+            </button>
+          </div>
+
+          <label className="budget-label" style={{ marginBottom: 12, width: "100%", justifyContent: "space-between" }}>
+            <span>Voice Provider</span>
+            <select
+              value={selectedProvider}
+              onChange={(e) => setSelectedProvider(e.target.value)}
+              aria-label="Select voice provider"
+              style={{ maxWidth: 220 }}
+            >
+              {providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}{p.configured ? "" : " (not set)"}
+                </option>
+              ))}
+              {providers.length === 0 && <option value="gemini_live">Gemini Live</option>}
+            </select>
+          </label>
+
+          <div className="telemetry" style={{ marginBottom: 12 }}>
+            <span>Level: <strong>{(audioLevel * 100).toFixed(0)}%</strong></span>
+            <span>
+              TTFA:{" "}
+              <strong>{ttfaMs !== null ? `${ttfaMs} ms` : "—"}</strong>{" "}
+              <small style={{ color: "var(--muted)" }}>(target &lt;{targetMs}ms)</small>
+            </span>
+          </div>
+
+          <div
+            aria-label="Audio level meter"
+            style={{
+              height: 8,
+              borderRadius: 999,
+              background: "var(--surface-2)",
+              border: "1px solid var(--border)",
+              overflow: "hidden",
+              marginBottom: 14,
+            }}
+          >
+            <div
+              style={{
+                height: "100%",
+                width: `${Math.round(audioLevel * 100)}%`,
+                background: "var(--text)",
+                transition: "width 80ms linear",
+              }}
+            />
+          </div>
+
+          {voiceMode === "push_to_talk" ? (
+            <button
+              type="button"
+              className="run-button"
+              style={{ width: "100%", height: 48, marginBottom: 10 }}
+              onPointerDown={() => startMic(false)}
+              onPointerUp={stopMic}
+              onPointerLeave={() => { if (micActive) stopMic(); }}
+              onPointerCancel={() => { if (micActive) stopMic(); }}
+            >
+              {micActive ? <Radio size={16} /> : micDenied ? <MicOff size={16} /> : <Mic size={16} />}
+              {micActive ? "Listening... release to send" : "Hold to Talk"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="run-button"
+              style={{ width: "100%", height: 48, marginBottom: 10 }}
+              onClick={() => (micActive ? stopMic() : startMic(true))}
+            >
+              {micActive ? <Square size={14} /> : <Radio size={16} />}
+              {micActive ? "Stop Hands-Free Mic" : "Start Hands-Free Listening"}
+            </button>
+          )}
+
+          {voiceState === "speaking" && (
+            <button
+              type="button"
+              className="icon-button"
+              style={{ width: "100%", height: 38, marginBottom: 12, fontSize: 12, gap: 6, display: "flex", alignItems: "center", justifyContent: "center" }}
+              onClick={interruptReply}
+            >
+              <Hand size={14} /> Interrupt (Barge-in)
+            </button>
+          )}
+
+          <p className="muted-copy" style={{ marginBottom: 10 }}>
+            Hindi, English, or Hinglish. Try <code>task: ...</code> to launch agents or <code>stop</code> to cancel.
+          </p>
+          <label className="budget-label" style={{ marginBottom: 10 }}>
+            <input type="checkbox" checked={spokenUpdates} onChange={(e) => setSpokenUpdates(e.target.checked)} />
+            Spoken agent progress updates
+          </label>
+
+          <form className="kb-form" onSubmit={sendTextFallback}>
+            <input
+              type="text"
+              value={textInput}
+              onChange={(e) => setTextInput(e.target.value)}
+              placeholder="Text fallback (e.g. Namaste!)"
+            />
+            <button className="run-button" type="submit" disabled={!textInput.trim()}>
+              <Send size={13} />
+            </button>
+          </form>
+        </div>
+
+        <div className="studio-card">
+          <div className="card-head">
+            <h3>Live Transcript ({transcript.length})</h3>
+          </div>
+          {transcript.length === 0 ? (
+            <p className="muted-copy">No voice turns yet. Start speaking or send a text fallback message.</p>
+          ) : (
+            <div className="plan-steps">
+              {transcript.map((line) => (
+                <div key={line.id} className="plan-step">
+                  <span className="agent-chip">{line.role === "user" ? "you" : "aether"}</span>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <p style={{ color: "var(--text)", fontSize: 13 }}>{line.text}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
