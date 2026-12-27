@@ -121,8 +121,20 @@ async def _call_openai_compatible(
             f"Hosted model '{model_name}' timed out after {int(settings.request_timeout_seconds)}s."
         ) from exc
     except httpx.HTTPStatusError as exc:
+        detail = ""
+        try:
+            err_json = exc.response.json()
+            if isinstance(err_json, list) and err_json:
+                err_json = err_json[0]
+            if isinstance(err_json, dict):
+                err_obj = err_json.get("error", err_json)
+                detail = err_obj.get("message", "") if isinstance(err_obj, dict) else str(err_obj)
+        except ValueError:
+            detail = exc.response.text
+        detail = detail.strip().replace(settings.openai_api_key, "[redacted]")[:220] if detail else ""
         raise ModelUnavailable(
-            f"Hosted provider returned HTTP {exc.response.status_code} for model '{model_name}'."
+            f"Hosted provider returned HTTP {exc.response.status_code} for model '{model_name}'"
+            + (f": {detail}" if detail else ".")
         ) from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise ModelUnavailable("Hosted model provider could not be reached or returned invalid data.") from exc
