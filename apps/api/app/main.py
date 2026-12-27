@@ -5,6 +5,7 @@ from .config import settings
 from .database import init_db
 from .routers.agents import router as agents_router
 from .routers.auth import router as auth_router
+from .routers.automation import router as automation_router
 from .routers.chat import router as chat_router
 from .routers.knowledge import router as knowledge_router
 from .routers.models import router as models_router
@@ -49,6 +50,7 @@ app.include_router(chat_router)
 app.include_router(agents_router)
 app.include_router(knowledge_router)
 app.include_router(research_router)
+app.include_router(automation_router)
 app.include_router(platform_router)
 
 

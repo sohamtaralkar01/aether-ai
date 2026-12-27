@@ -226,6 +226,29 @@ type ProviderConfigItem = {
   last_latency_ms: number | null;
   last_error: string | null;
 };
+type WorkflowItem = {
+  id: string;
+  name: string;
+  description: string | null;
+  trigger_type: string;
+  steps_json: string;
+  requires_approval: boolean;
+  enabled: boolean;
+};
+type WorkflowRunItem = {
+  id: string;
+  workflow_id: string;
+  status: string;
+  logs_json: string;
+  created_at: string;
+};
+type IntegrationItem = {
+  id: string;
+  name: string;
+  category: string;
+  status: string;
+  description: string;
+};
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -341,6 +364,15 @@ export default function Home() {
   const [newProviderModel, setNewProviderModel] = useState("");
   const [providerBusy, setProviderBusy] = useState(false);
   const [providerMsg, setProviderMsg] = useState("");
+
+  // Automation & Integrations state
+  const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
+  const [workflowRuns, setWorkflowRuns] = useState<WorkflowRunItem[]>([]);
+  const [selectedWfId, setSelectedWfId] = useState<string | null>(null);
+  const [wfName, setWfName] = useState("");
+  const [wfStepsText, setWfStepsText] = useState("");
+  const [wfRequireApproval, setWfRequireApproval] = useState(true);
+  const [integrations, setIntegrations] = useState<IntegrationItem[]>([]);
 
   const apiFetch = useCallback(async (path: string, init: RequestInit = {}, allowRefresh = true): Promise<Response> => {
     const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") : null;
@@ -502,6 +534,34 @@ export default function Home() {
       ]);
       if (catRes.ok) setProviderCatalog(await catRes.json());
       if (cfgRes.ok) setProviderConfigs(await cfgRes.json());
+    } catch {
+      /* API offline */
+    }
+  }, [apiFetch]);
+
+  const loadWorkflows = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/v1/workflows");
+      if (res.ok) setWorkflows(await res.json());
+    } catch {
+      /* API offline */
+    }
+  }, [apiFetch]);
+
+  const loadWorkflowRuns = useCallback(async (wfId: string) => {
+    try {
+      setSelectedWfId(wfId);
+      const res = await apiFetch(`/api/v1/workflows/${wfId}/runs`);
+      if (res.ok) setWorkflowRuns(await res.json());
+    } catch {
+      /* API offline */
+    }
+  }, [apiFetch]);
+
+  const loadIntegrations = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/v1/integrations/registry");
+      if (res.ok) setIntegrations(await res.json());
     } catch {
       /* API offline */
     }
@@ -834,6 +894,48 @@ export default function Home() {
     }
   }
 
+  async function createWorkflow(e: FormEvent) {
+    e.preventDefault();
+    if (wfName.trim().length < 2) return;
+    const steps = wfStepsText.split("\n").map((s) => s.trim()).filter(Boolean);
+    const res = await apiFetch("/api/v1/workflows", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: wfName.trim(),
+        trigger_type: "manual",
+        steps,
+        requires_approval: wfRequireApproval,
+      }),
+    });
+    if (res.ok) {
+      setWfName("");
+      setWfStepsText("");
+      await loadWorkflows();
+    }
+  }
+
+  async function runWorkflow(wfId: string) {
+    const res = await apiFetch(`/api/v1/workflows/${wfId}/run`, { method: "POST" });
+    if (res.ok) await loadWorkflowRuns(wfId);
+  }
+
+  async function approveWorkflowRun(runId: string) {
+    const res = await apiFetch(`/api/v1/workflows/runs/${runId}/approve`, { method: "POST" });
+    if (res.ok && selectedWfId) await loadWorkflowRuns(selectedWfId);
+  }
+
+  async function deleteWorkflow(wfId: string) {
+    const res = await apiFetch(`/api/v1/workflows/${wfId}`, { method: "DELETE" });
+    if (res.ok) {
+      if (selectedWfId === wfId) {
+        setSelectedWfId(null);
+        setWorkflowRuns([]);
+      }
+      await loadWorkflows();
+    }
+  }
+
   async function extractGraphFromDoc() {
     if (!graphDocId || graphBusy) return;
     setGraphBusy(true);
@@ -1027,11 +1129,11 @@ export default function Home() {
           <button className={`nav-item ${view === "models" ? "active" : ""}`} onClick={() => { setView("models"); loadModels(); loadSystemInfo(); loadProviders(); }}>
             <Cpu size={15} /> Model Hub
           </button>
-          <button className={`nav-item ${view === "automation" ? "active" : ""}`} onClick={() => setView("automation")}>
-            <Zap size={15} /> Automation Studio <span className="soon">P12</span>
+          <button className={`nav-item ${view === "automation" ? "active" : ""}`} onClick={() => { setView("automation"); loadWorkflows(); }}>
+            <Zap size={15} /> Automation Studio
           </button>
-          <button className={`nav-item ${view === "integrations" ? "active" : ""}`} onClick={() => setView("integrations")}>
-            <Plug size={15} /> Integrations <span className="soon">P12</span>
+          <button className={`nav-item ${view === "integrations" ? "active" : ""}`} onClick={() => { setView("integrations"); loadIntegrations(); }}>
+            <Plug size={15} /> Integrations
           </button>
           <button className={`nav-item ${view === "analytics" ? "active" : ""}`} onClick={() => { setView("analytics"); loadAnalytics(); }}>
             <BarChart3 size={15} /> Analytics
@@ -1807,23 +1909,100 @@ export default function Home() {
           </div>
         )}
 
-        {(view === "automation" || view === "integrations") && (
+        {view === "automation" && (
           <div className="studio-area">
             <div className="studio-header">
               <div>
-                <div className="eyebrow">ROADMAP · PHASE 12</div>
-                <h2>{VIEW_LABELS[view]}</h2>
-                <p>
-                  {view === "automation"
-                    ? "Visual workflow builder, triggers, conditions, approval gates, and scheduled jobs will be added in Phase 12."
-                    : "Configurable tool registry, webhooks, search providers, and developer API playground will be added in Phase 12."}
-                </p>
+                <div className="eyebrow">APPROVAL-GATED WORKFLOWS</div>
+                <h2>Automation Studio</h2>
+                <p>Create repeatable workflows with explicit human approval before execution.</p>
+              </div>
+            </div>
+            <div className="studio-grid">
+              <div className="studio-card">
+                <div className="card-head"><h3>Create Workflow</h3></div>
+                <form className="mem-form" onSubmit={createWorkflow}>
+                  <input type="text" value={wfName} onChange={(e) => setWfName(e.target.value)} placeholder="Workflow name" required />
+                  <textarea
+                    value={wfStepsText}
+                    onChange={(e) => setWfStepsText(e.target.value)}
+                    placeholder="One step per line..."
+                    rows={3}
+                    style={{ background: "var(--surface-2)", border: "1px solid var(--border)", borderRadius: 8, padding: "9px 11px", color: "var(--text)", fontSize: 12.5 }}
+                  />
+                  <label className="budget-label">
+                    <input type="checkbox" checked={wfRequireApproval} onChange={(e) => setWfRequireApproval(e.target.checked)} />
+                    Require human approval
+                  </label>
+                  <button className="run-button" type="submit" disabled={wfName.trim().length < 2}>
+                    <Plus size={13} /> Save Workflow
+                  </button>
+                </form>
+              </div>
+
+              <div className="studio-card">
+                <div className="card-head"><h3>Saved Workflows ({workflows.length})</h3></div>
+                {workflows.length === 0 ? (
+                  <p className="muted-copy">No workflows yet. Create one on the left.</p>
+                ) : (
+                  <div className="task-list">
+                    {workflows.map((w) => (
+                      <div key={w.id} className="doc-row">
+                        <div className="doc-info" style={{ cursor: "pointer" }} onClick={() => loadWorkflowRuns(w.id)}>
+                          <strong>{w.name}</strong>
+                          <small>{w.trigger_type} · {w.requires_approval ? "approval required" : "auto-run"}</small>
+                        </div>
+                        <button className="icon-mini" onClick={() => runWorkflow(w.id)} title="Run workflow"><Play size={13} /></button>
+                        <button className="history-del doc-del" onClick={() => deleteWorkflow(w.id)} aria-label="Delete workflow"><Trash2 size={12} /></button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {selectedWfId && (
+                  <div className="section-block">
+                    <div className="section-label">Runs ({workflowRuns.length})</div>
+                    <div className="task-list">
+                      {workflowRuns.map((r) => (
+                        <div key={r.id} className="doc-row">
+                          <div className="doc-info">
+                            <strong><span className={`badge ${r.status === "completed" ? "completed" : "budget_exceeded"}`}>{r.status.replace("_", " ")}</span></strong>
+                            <small>{new Date(r.created_at).toLocaleString()}</small>
+                          </div>
+                          {r.status === "awaiting_approval" && (
+                            <button className="icon-button" style={{ width: "auto", padding: "0 10px", fontSize: 11 }} onClick={() => approveWorkflowRun(r.id)}>
+                              Approve
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {workflowRuns.length === 0 && <p className="muted-copy">No runs yet. Click play to trigger.</p>}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {view === "integrations" && (
+          <div className="studio-area">
+            <div className="studio-header">
+              <div>
+                <div className="eyebrow">TOOL & MODULE REGISTRY</div>
+                <h2>Integrations</h2>
+                <p>Live status of registered platform modules and external adapters.</p>
               </div>
             </div>
             <div className="studio-card">
-              <div className="monitor-empty">
-                {view === "automation" ? <Zap size={26} /> : <Plug size={26} />}
-                <p>Scheduled for Phase 12 — no simulated or fake activity shown.</p>
+              <div className="settings-list">
+                {integrations.map((item) => (
+                  <div key={item.id}>
+                    <span><strong>{item.name}</strong><br /><small style={{ color: "var(--muted)" }}>{item.description}</small></span>
+                    <strong>{item.status.replace("_", " ")}</strong>
+                  </div>
+                ))}
+                {integrations.length === 0 && <p className="muted-copy">Loading tool registry...</p>}
               </div>
             </div>
           </div>
