@@ -1,0 +1,54 @@
+# Render Blueprint for AETHER Backend API (Free Tier)
+# Paste secret values ONLY inside the Render Dashboard — never in this file.
+services:
+  - type: web
+    name: aether-api
+    runtime: python
+    plan: free
+    region: oregon
+    rootDir: apps/api
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: AETHER_APP_NAME
+        value: AETHER API
+      - key: AETHER_ENV
+        value: production
+      # Require user sign-in on public deployment & auto-generate strong JWT secret
+      - key: AETHER_AUTH_REQUIRED
+        value: "true"
+      - key: AETHER_JWT_SECRET
+        generateValue: true
+      - key: AETHER_RATE_LIMIT_ENABLED
+        value: "true"
+      - key: AETHER_RATE_LIMIT_LLM_PER_MINUTE
+        value: "15"
+      - key: AETHER_RATE_LIMIT_READ_PER_MINUTE
+        value: "90"
+      # Paste your Supabase PostgreSQL URL (postgresql+asyncpg://...) in Render dashboard
+      - key: AETHER_DATABASE_URL
+        sync: false
+      # Set to your exact Vercel URL, e.g. https://your-app.vercel.app (no trailing slash)
+      - key: AETHER_CORS_ORIGINS
+        sync: false
+      # Hosted Google Gemini API via OpenAI-compatible endpoint
+      - key: AETHER_MODEL
+        value: openai:gemini-2.5-flash
+      - key: AETHER_OPENAI_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai
+      - key: AETHER_OPENAI_MODEL
+        value: gemini-2.5-flash
+      # Paste your Google AI Studio API key in Render dashboard
+      - key: AETHER_OPENAI_API_KEY
+        sync: false
+      # Hosted Gemini embeddings for Knowledge Base (RAG) on Render
+      - key: AETHER_EMBEDDING_PROVIDER
+        value: openai_compatible
+      - key: AETHER_OPENAI_EMBEDDING_MODEL
+        value: gemini-embedding-001
+      # Optional: Tavily key for Research Mode web search
+      - key: AETHER_TAVILY_API_KEY
+        sync: false

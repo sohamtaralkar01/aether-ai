@@ -1,0 +1,43 @@
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# Environment files & secrets (never commit!)
+.env
+.env.*
+!.env.example
+!.env.local.example
+*.pem
+*.key
+secrets/
+
+# Python
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.egg-info/
+
+# Local databases & uploaded user files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+apps/api/data/
+data/uploads/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*

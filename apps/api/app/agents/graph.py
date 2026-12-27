@@ -1,0 +1,495 @@
+import json
+import time
+from datetime import datetime, timezone
+from langgraph.graph import END, START, StateGraph
+from .. import database
+from ..config import settings
+from ..services.model_gateway import ModelUnavailable, generate_with_metadata
+from .state import (
+    AgentState,
+    AnalysisResult,
+    CritiqueResult,
+    ExecutionPlan,
+    PlanStep,
+    extract_json_object,
+)
+
+
+async def _record_event(
+    state: AgentState,
+    agent_name: str,
+    event_type: str,
+    summary: str,
+    payload: dict | None = None,
+    duration_ms: int | None = None,
+) -> int:
+    next_seq = state.get("seq", 0) + 1
+    async with database.SessionLocal() as session:
+        event = database.AgentEvent(
+            task_id=state["task_id"],
+            seq=next_seq,
+            agent_name=agent_name,
+            event_type=event_type,
+            summary=summary,
+            payload_json=json.dumps(payload) if payload is not None else None,
+            duration_ms=duration_ms,
+        )
+        session.add(event)
+        task = await session.get(database.AgentTask, state["task_id"])
+        if task is not None:
+            task.iterations = state.get("iterations", task.iterations)
+            task.prompt_tokens = state.get("prompt_tokens", task.prompt_tokens)
+            task.completion_tokens = state.get("completion_tokens", task.completion_tokens)
+            if state.get("plan") is not None:
+                task.plan_json = json.dumps(state["plan"])
+            if state.get("status"):
+                task.status = state["status"]
+        await session.commit()
+    return next_seq
+
+
+def _add_tokens(state: AgentState, prompt_tokens: int | None, completion_tokens: int | None) -> tuple[int, int]:
+    return (
+        state.get("prompt_tokens", 0) + (prompt_tokens or 0),
+        state.get("completion_tokens", 0) + (completion_tokens or 0),
+    )
+
+
+async def planner_node(state: AgentState) -> dict:
+    started = time.perf_counter()
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are the AETHER Planner Agent. Break the user's goal into 2 to 4 concise, actionable steps "
+                "that can be solved using reasoning only (no web browsing, no shell commands, no file edits). "
+                "Respond ONLY with valid JSON matching: "
+                '{"objective": "...", "steps": [{"step_id": 1, "title": "...", "instruction": "..."}]}'
+            ),
+        },
+        {"role": "user", "content": f"Goal: {state['goal']}"},
+    ]
+    result = await generate_with_metadata(messages, state["model"], temperature=0.2, max_tokens=512)
+    pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
+
+    parsed = extract_json_object(result.content)
+    plan_steps: list[dict]
+    try:
+        plan_obj = ExecutionPlan.model_validate(parsed) if parsed else None
+        if plan_obj:
+            plan_steps = [s.model_dump() for s in plan_obj.steps]
+        else:
+            raise ValueError("Missing plan JSON")
+    except Exception:
+        # Graceful deterministic fallback when a small local model returns prose instead of strict JSON
+        fallback = ExecutionPlan(
+            objective=state["goal"][:200],
+            steps=[
+                PlanStep(
+                    step_id=1,
+                    title="Analyze requirements",
+                    instruction=f"Break down the key concepts and requirements for: {state['goal']}",
+                ),
+                PlanStep(
+                    step_id=2,
+                    title="Develop structured solution",
+                    instruction=f"Provide a clear, thorough, practical answer addressing: {state['goal']}",
+                ),
+            ],
+        )
+        plan_steps = [s.model_dump() for s in fallback.steps]
+
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    updated: dict = {
+        "plan": plan_steps,
+        "current_step_index": 0,
+        "step_outputs": [],
+        "iterations": state.get("iterations", 0) + 1,
+        "prompt_tokens": pt,
+        "completion_tokens": ct,
+        "status": "running",
+    }
+    merged = {**state, **updated}
+    updated["seq"] = await _record_event(
+        merged,
+        "planner",
+        "plan",
+        f"Created a {len(plan_steps)}-step execution plan.",
+        {"steps": plan_steps},
+        duration_ms,
+    )
+    return updated
+
+
+async def supervisor_node(state: AgentState) -> dict:
+    plan = state.get("plan", [])
+    idx = state.get("current_step_index", 0)
+    iterations = state.get("iterations", 0)
+    max_iterations = state.get("max_iterations", settings.default_max_agent_iterations)
+    deadline = state.get("deadline_monotonic", time.monotonic() + settings.agent_max_execution_seconds)
+
+    if time.monotonic() >= deadline or iterations >= max_iterations:
+        reason = "time budget" if time.monotonic() >= deadline else f"iteration budget ({max_iterations})"
+        updated: dict = {"next_node": "writer", "status": "budget_exceeded"}
+        merged = {**state, **updated}
+        updated["seq"] = await _record_event(
+            merged,
+            "supervisor",
+            "budget",
+            f"Reached {reason}; routing directly to Writer to synthesize best available result.",
+            {"iterations": iterations, "max_iterations": max_iterations},
+        )
+        return updated
+
+    if idx < len(plan):
+        next_step = plan[idx]
+        updated = {"next_node": "executor"}
+        merged = {**state, **updated}
+        updated["seq"] = await _record_event(
+            merged,
+            "supervisor",
+            "step",
+            f"Assigning step {idx + 1}/{len(plan)} ({next_step['title']}) to Executor.",
+            {"step_index": idx, "step_id": next_step["step_id"]},
+        )
+        return updated
+
+    if not state.get("analysis"):
+        updated = {"next_node": "analyzer"}
+        merged = {**state, **updated}
+        updated["seq"] = await _record_event(
+            merged,
+            "supervisor",
+            "step",
+            "All planned steps executed. Routing outputs to Analyzer for review.",
+        )
+        return updated
+
+    updated = {"next_node": "writer"}
+    merged = {**state, **updated}
+    updated["seq"] = await _record_event(
+        merged,
+        "supervisor",
+        "step",
+        "Routing verified material to Writer for final synthesis.",
+    )
+    return updated
+
+
+async def executor_node(state: AgentState) -> dict:
+    started = time.perf_counter()
+    plan = state.get("plan", [])
+    idx = state.get("current_step_index", 0)
+    revision_note = state.get("revision_note", "")
+
+    if revision_note and idx >= len(plan):
+        title = "Targeted Revision"
+        instruction = revision_note
+        step_id = len(plan) + 1
+    else:
+        step = plan[idx]
+        title = step["title"]
+        instruction = step["instruction"]
+        step_id = step["step_id"]
+
+    prior_context = "\n\n".join(
+        f"Step {item['step_id']} ({item['title']}):\n{item['output']}" for item in state.get("step_outputs", [])
+    )
+    user_prompt = f"Overall goal: {state['goal']}\n\nCurrent step: {title}\nInstruction: {instruction}"
+    if prior_context:
+        user_prompt += f"\n\nPrior step outputs:\n{prior_context[:2500]}"
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are the AETHER Executor Agent. Complete only the assigned step clearly and accurately. "
+                "You have NO shell, filesystem, or live web access; do not pretend you ran commands or searched the web. "
+                "Flag any uncertainty explicitly."
+            ),
+        },
+        {"role": "user", "content": user_prompt},
+    ]
+    result = await generate_with_metadata(messages, state["model"], temperature=0.3, max_tokens=700)
+    pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
+
+    new_outputs = list(state.get("step_outputs", []))
+    new_outputs.append({"step_id": step_id, "title": title, "output": result.content})
+
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    updated: dict = {
+        "step_outputs": new_outputs,
+        "current_step_index": idx + 1 if not revision_note else idx,
+        "revision_note": "",
+        "iterations": state.get("iterations", 0) + 1,
+        "prompt_tokens": pt,
+        "completion_tokens": ct,
+    }
+    merged = {**state, **updated}
+    updated["seq"] = await _record_event(
+        merged,
+        "executor",
+        "tool",
+        f"Completed step '{title}'.",
+        {"step_id": step_id, "title": title, "output_preview": result.content[:400]},
+        duration_ms,
+    )
+    return updated
+
+
+async def analyzer_node(state: AgentState) -> dict:
+    started = time.perf_counter()
+    combined = "\n\n".join(
+        f"Step {item['step_id']} ({item['title']}):\n{item['output']}" for item in state.get("step_outputs", [])
+    )
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are the AETHER Analyzer Agent. Review the collected step outputs against the user goal. "
+                "Identify strengths, missing information, and any unsupported claims. Respond ONLY with JSON: "
+                '{"strengths": ["..."], "gaps": ["..."], "unsupported_claims": ["..."], "summary": "..."}'
+            ),
+        },
+        {"role": "user", "content": f"Goal: {state['goal']}\n\nOutputs:\n{combined[:3000]}"},
+    ]
+    result = await generate_with_metadata(messages, state["model"], temperature=0.2, max_tokens=450)
+    pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
+
+    parsed = extract_json_object(result.content)
+    try:
+        analysis_obj = AnalysisResult.model_validate(parsed) if parsed else None
+        analysis = analysis_obj.model_dump() if analysis_obj else {"summary": result.content[:500], "strengths": [], "gaps": [], "unsupported_claims": []}
+    except Exception:
+        analysis = {"summary": result.content[:500], "strengths": [], "gaps": [], "unsupported_claims": []}
+
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    updated: dict = {
+        "analysis": analysis,
+        "iterations": state.get("iterations", 0) + 1,
+        "prompt_tokens": pt,
+        "completion_tokens": ct,
+    }
+    merged = {**state, **updated}
+    updated["seq"] = await _record_event(
+        merged,
+        "analyzer",
+        "analysis",
+        analysis.get("summary", "Completed analysis of step outputs.")[:240],
+        analysis,
+        duration_ms,
+    )
+    return updated
+
+
+async def critic_node(state: AgentState) -> dict:
+    started = time.perf_counter()
+    analysis = state.get("analysis", {})
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are the AETHER Critic Agent. Evaluate quality and consistency based on the goal and analysis. "
+                "Respond ONLY with JSON: "
+                '{"approved": true, "score": 8, "feedback": "...", "revision_instruction": ""}'
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Goal: {state['goal']}\n\nAnalysis:\n{json.dumps(analysis)}",
+        },
+    ]
+    result = await generate_with_metadata(messages, state["model"], temperature=0.2, max_tokens=300)
+    pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
+
+    parsed = extract_json_object(result.content)
+    try:
+        critique_obj = CritiqueResult.model_validate(parsed) if parsed else CritiqueResult(approved=True, score=8, feedback=result.content[:300])
+        critique = critique_obj.model_dump()
+    except Exception:
+        critique = CritiqueResult(approved=True, score=8, feedback=result.content[:300]).model_dump()
+
+    can_revise = (
+        not critique["approved"]
+        and bool(critique.get("revision_instruction"))
+        and state.get("revisions", 0) < state.get("max_revisions", 1)
+        and state.get("iterations", 0) + 1 < state.get("max_iterations", settings.default_max_agent_iterations)
+        and time.monotonic() < state.get("deadline_monotonic", time.monotonic() + 60)
+    )
+
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    updated: dict = {
+        "critique": critique,
+        "next_node": "executor" if can_revise else "writer",
+        "revisions": state.get("revisions", 0) + (1 if can_revise else 0),
+        "revision_note": critique.get("revision_instruction", "") if can_revise else "",
+        "iterations": state.get("iterations", 0) + 1,
+        "prompt_tokens": pt,
+        "completion_tokens": ct,
+    }
+    merged = {**state, **updated}
+    if can_revise:
+        verdict = f"Requested targeted revision (score {critique['score']}/10)."
+    elif not critique["approved"]:
+        verdict = f"Flagged issues (score {critique['score']}/10); proceeding to synthesis (revision budget reached)."
+    else:
+        verdict = f"Approved for final synthesis (score {critique['score']}/10)."
+    updated["seq"] = await _record_event(
+        merged,
+        "critic",
+        "critique",
+        verdict,
+        critique,
+        duration_ms,
+    )
+    return updated
+
+
+async def writer_node(state: AgentState) -> dict:
+    started = time.perf_counter()
+    combined = "\n\n".join(
+        f"## Step {item['step_id']}: {item['title']}\n{item['output']}" for item in state.get("step_outputs", [])
+    )
+    analysis_summary = json.dumps(state.get("analysis", {})) if state.get("analysis") else "None"
+    critique_feedback = state.get("critique", {}).get("feedback", "")
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are the AETHER Writer Agent. Synthesize the final answer for the user cleanly with clear headings "
+                "and actionable detail. Do not fabricate citations, URLs, or tool runs."
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"Goal: {state['goal']}\n\n"
+                f"Step outputs:\n{combined[:3500]}\n\n"
+                f"Analysis notes: {analysis_summary[:800]}\n"
+                f"Critic feedback: {critique_feedback[:400]}"
+            ),
+        },
+    ]
+    result = await generate_with_metadata(messages, state["model"], temperature=0.3, max_tokens=1000)
+    pt, ct = _add_tokens(state, result.prompt_tokens, result.completion_tokens)
+
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    final_status = "budget_exceeded" if state.get("status") == "budget_exceeded" else "completed"
+    updated: dict = {
+        "final_answer": result.content,
+        "status": final_status,
+        "prompt_tokens": pt,
+        "completion_tokens": ct,
+    }
+    merged = {**state, **updated}
+    updated["seq"] = await _record_event(
+        merged,
+        "writer",
+        "final",
+        "Produced final structured response.",
+        {"length": len(result.content)},
+        duration_ms,
+    )
+    return updated
+
+
+def _route_from_supervisor(state: AgentState) -> str:
+    return state.get("next_node", "writer")
+
+
+def _route_from_critic(state: AgentState) -> str:
+    return state.get("next_node", "writer")
+
+
+def build_agent_graph():
+    graph = StateGraph(AgentState)
+    graph.add_node("planner", planner_node)
+    graph.add_node("supervisor", supervisor_node)
+    graph.add_node("executor", executor_node)
+    graph.add_node("analyzer", analyzer_node)
+    graph.add_node("critic", critic_node)
+    graph.add_node("writer", writer_node)
+
+    graph.add_edge(START, "planner")
+    graph.add_edge("planner", "supervisor")
+    graph.add_conditional_edges(
+        "supervisor",
+        _route_from_supervisor,
+        {"executor": "executor", "analyzer": "analyzer", "writer": "writer"},
+    )
+    graph.add_edge("executor", "supervisor")
+    graph.add_edge("analyzer", "critic")
+    graph.add_conditional_edges(
+        "critic",
+        _route_from_critic,
+        {"executor": "executor", "writer": "writer"},
+    )
+    graph.add_edge("writer", END)
+    return graph.compile()
+
+
+_compiled_graph = build_agent_graph()
+
+
+async def run_agent_task(task_id: str, goal: str, model: str, max_iterations: int) -> None:
+    started = time.perf_counter()
+    initial_state: AgentState = {
+        "task_id": task_id,
+        "goal": goal,
+        "model": model,
+        "max_iterations": max_iterations,
+        "iterations": 0,
+        "revisions": 0,
+        "max_revisions": 1,
+        "deadline_monotonic": time.monotonic() + settings.agent_max_execution_seconds,
+        "status": "running",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "seq": 0,
+    }
+    async with database.SessionLocal() as session:
+        task = await session.get(database.AgentTask, task_id)
+        if task is None:
+            return
+        task.status = "running"
+        await session.commit()
+
+    try:
+        final_state = await _compiled_graph.ainvoke(initial_state)
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        async with database.SessionLocal() as session:
+            task = await session.get(database.AgentTask, task_id)
+            if task is not None:
+                task.status = final_state.get("status", "completed")
+                task.plan_json = json.dumps(final_state.get("plan", []))
+                task.final_answer = final_state.get("final_answer", "")
+                task.iterations = final_state.get("iterations", 0)
+                task.prompt_tokens = final_state.get("prompt_tokens", 0)
+                task.completion_tokens = final_state.get("completion_tokens", 0)
+                task.duration_ms = duration_ms
+                task.completed_at = datetime.now(timezone.utc)
+                await session.commit()
+    except ModelUnavailable as exc:
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        await _record_event(initial_state, "supervisor", "error", str(exc), None, duration_ms)
+        async with database.SessionLocal() as session:
+            task = await session.get(database.AgentTask, task_id)
+            if task is not None:
+                task.status = "failed"
+                task.error = str(exc)
+                task.duration_ms = duration_ms
+                task.completed_at = datetime.now(timezone.utc)
+                await session.commit()
+    except Exception as exc:
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        error_text = f"Unexpected agent error: {type(exc).__name__}"
+        await _record_event(initial_state, "supervisor", "error", error_text, None, duration_ms)
+        async with database.SessionLocal() as session:
+            task = await session.get(database.AgentTask, task_id)
+            if task is not None:
+                task.status = "failed"
+                task.error = error_text
+                task.duration_ms = duration_ms
+                task.completed_at = datetime.now(timezone.utc)
+                await session.commit()
