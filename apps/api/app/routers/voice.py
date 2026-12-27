@@ -91,13 +91,13 @@ async def voice_live_ws(
 
     await websocket.accept()
     requested_provider = (provider or settings.voice_provider or "gemini_live").strip().lower()
-    if requested_provider not in SUPPORTED_VOICE_PROVIDERS:
+    if requested_provider != "gemini_live":
         await websocket.send_json(
             {
                 "type": "error",
                 "message": (
-                    f"Voice provider '{requested_provider}' is coming soon and is not implemented yet. "
-                    "Only 'gemini_live' is currently supported."
+                    f"Use the dedicated endpoint for '{requested_provider}' "
+                    "(/api/v1/voice/openai/live, /api/v1/voice/sarvam/live, or /api/v1/voice/local/live)."
                 ),
             }
         )

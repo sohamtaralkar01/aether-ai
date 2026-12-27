@@ -81,18 +81,25 @@ def test_voice_providers_endpoint_and_no_secret_leak(monkeypatch):
         assert "sk-rt-secret-value-xyz" not in str(body)
         whisper = next(p for p in body["providers"] if p["id"] == "local_whisper")
         assert "slower" in whisper["latency_tier"].lower()
-        assert whisper["supported"] is False
-        assert whisper["status"] == "coming_soon"
+        assert whisper["ws_path"] == "/api/v1/voice/local/live"
+        for pid, expected_path in (
+            ("gemini_live", "/api/v1/voice/live"),
+            ("openai_realtime", "/api/v1/voice/openai/live"),
+            ("sarvam", "/api/v1/voice/sarvam/live"),
+            ("local_whisper", "/api/v1/voice/local/live"),
+        ):
+            entry = next(p for p in body["providers"] if p["id"] == pid)
+            assert entry["supported"] is True
+            assert entry["ws_path"] == expected_path
+        gemini = next(p for p in body["providers"] if p["id"] == "gemini_live")
+        assert gemini["status"] == "implemented_tested"
         for pid in ("openai_realtime", "sarvam", "local_whisper"):
             entry = next(p for p in body["providers"] if p["id"] == pid)
-            assert entry["supported"] is False
-            assert entry["status"] == "coming_soon"
-            assert "coming soon" in entry["name"].lower()
-        gemini = next(p for p in body["providers"] if p["id"] == "gemini_live")
-        assert gemini["supported"] is True
+            assert entry["status"] == "implemented_untested"
+            assert "untested" in entry["name"].lower()
 
 
-def test_voice_ws_rejects_coming_soon_providers(monkeypatch):
+def test_voice_ws_rejects_non_gemini_providers_on_default_route(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False)
     monkeypatch.setattr(settings, "gemini_api_key", "AIzaFAKEKEYDONOTEXPOSE12345")
 
@@ -101,9 +108,8 @@ def test_voice_ws_rejects_coming_soon_providers(monkeypatch):
             with client.websocket_connect(f"/api/v1/voice/live?provider={pid}") as ws:
                 msg = ws.receive_json()
                 assert msg["type"] == "error"
-                assert "coming soon" in msg["message"].lower()
+                assert "dedicated endpoint" in msg["message"].lower()
                 assert pid in msg["message"].lower()
-                assert "gemini_live" in msg["message"].lower()
                 state_msg = ws.receive_json()
                 assert state_msg == {"type": "state", "state": "idle", "level": 0.0}
 

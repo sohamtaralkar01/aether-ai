@@ -49,9 +49,9 @@ flowchart LR
 | Provider | Model | Status | Notes |
 |---|---|---|---|
 | **Gemini Live** | `models/gemini-3.8-live` | Implemented & live-tested | Default provider (`AETHER_GEMINI_API_KEY` required on backend, never exposed to client). Uses typed `realtimeInput.audio` + `audioStreamEnd`. |
-| **OpenAI Realtime** | `gpt-realtime-2.1` | Coming soon (backend adapter added, not live-tested) | BYOK relay at `WS /api/v1/voice/openai/live`; disabled in UI until real-mic tested. |
-| **Sarvam AI** | `saaras:v4` + `bulbul:v4-flash` | Coming soon (backend adapter added, not live-tested) | BYOK STT/LLM/TTS pipeline at `WS /api/v1/voice/sarvam/live`; disabled in UI until real-mic tested. |
-| **Local Whisper + Local TTS** | `whisper-small + browser-tts` | Coming soon (backend adapter added, not live-tested) | Optional slower local fallback at `WS /api/v1/voice/local/live`; disabled in UI until real-mic tested. |
+| **OpenAI Realtime** | `gpt-realtime-2.1` | Implemented, not live-tested | Selectable in UI (`WS /api/v1/voice/openai/live`). Requires your own OpenAI key in Model Hub; labeled `(untested)` until real-mic verified. |
+| **Sarvam AI** | `saaras:v4` + `bulbul:v4-flash` | Implemented, not live-tested | Selectable in UI (`WS /api/v1/voice/sarvam/live`). Requires your own Sarvam key in Model Hub; labeled `(untested)` until real-mic verified. |
+| **Local Whisper + Local TTS** | `whisper-small + browser-tts` | Implemented, not live-tested | Selectable in UI (`WS /api/v1/voice/local/live`). Optional slower local fallback on Apple Silicon; labeled `(slower, untested)`. |
 
 ### Measured Live Test Results (`models/gemini-3.8-live`)
 - **English TTFA:** `1600 ms` *(target: `< 1500 ms`)*

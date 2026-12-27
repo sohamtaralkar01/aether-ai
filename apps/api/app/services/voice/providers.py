@@ -1,16 +1,16 @@
 """Swappable voice provider registry (Phase 2 Step 4).
 
 Transport status:
-- Gemini Live (models/gemini-3.8-live): implemented and live-tested
-- OpenAI Realtime (gpt-realtime-2.1): coming soon — listed only, no transport adapter yet
-- Sarvam AI (saaras:v4 + bulbul:v4-flash): coming soon — listed only, no transport adapter yet
-- Local Whisper + Local TTS: coming soon — listed only, no local STT runner/transport yet
+- Gemini Live (models/gemini-3.8-live): implemented and live-tested (/api/v1/voice/live)
+- OpenAI Realtime (gpt-realtime-2.1): adapter implemented, not yet live-tested (/api/v1/voice/openai/live, Model Hub BYOK)
+- Sarvam AI (saaras:v4 + bulbul:v4-flash): adapter implemented, not yet live-tested (/api/v1/voice/sarvam/live, Model Hub BYOK)
+- Local Whisper + Local TTS: optional slower local fallback, not yet live-tested (/api/v1/voice/local/live)
 """
 
 import importlib.util
 from ...config import settings
 
-SUPPORTED_VOICE_PROVIDERS = {"gemini_live"}
+SUPPORTED_VOICE_PROVIDERS = {"gemini_live", "openai_realtime", "sarvam", "local_whisper"}
 
 
 def list_voice_providers() -> list[dict]:
@@ -25,6 +25,7 @@ def list_voice_providers() -> list[dict]:
             "id": "gemini_live",
             "name": "Gemini Live",
             "model": settings.gemini_live_model,
+            "ws_path": "/api/v1/voice/live",
             "kind": "speech_to_speech",
             "languages": ["en", "hi", "hinglish"],
             "configured": settings.voice_configured,
@@ -35,42 +36,49 @@ def list_voice_providers() -> list[dict]:
         },
         {
             "id": "openai_realtime",
-            "name": "OpenAI Realtime (coming soon)",
+            "name": "OpenAI Realtime (untested)",
             "model": settings.openai_realtime_model,
+            "ws_path": "/api/v1/voice/openai/live",
             "kind": "speech_to_speech",
-            "endpoint": "wss://api.openai.com/v1/live/sessions",
+            "endpoint": "wss://api.openai.com/v1/realtime",
             "languages": ["en", "hi", "hinglish"],
             "configured": bool(openai_rt_key),
-            "supported": False,
-            "status": "coming_soon",
-            "latency_tier": "coming soon — transport not implemented",
-            "note": "Coming soon — listed only; no transport adapter is implemented yet.",
-            "is_default": False,
+            "supported": True,
+            "status": "implemented_untested",
+            "latency_tier": "realtime (Model Hub OpenAI key required)",
+            "note": "Uses your own OpenAI key from Model Hub. Not yet live-tested with a real mic.",
+            "is_default": settings.voice_provider == "openai_realtime",
         },
         {
             "id": "sarvam",
-            "name": "Sarvam AI (coming soon)",
+            "name": "Sarvam AI (untested)",
             "model": f"{settings.sarvam_stt_model} + {settings.sarvam_tts_model}",
+            "ws_path": "/api/v1/voice/sarvam/live",
             "kind": "stt_tts_pipeline",
             "languages": ["hi", "hinglish", "en"],
             "configured": bool(settings.sarvam_api_key.strip()),
-            "supported": False,
-            "status": "coming_soon",
-            "latency_tier": "coming soon — transport not implemented",
-            "note": "Coming soon — listed only; no STT/TTS transport adapter is implemented yet.",
-            "is_default": False,
+            "supported": True,
+            "status": "implemented_untested",
+            "latency_tier": "turn-based STT/LLM/TTS (Model Hub Sarvam key required)",
+            "note": "Uses your own Sarvam key from Model Hub. Not yet live-tested with a real mic.",
+            "is_default": settings.voice_provider == "sarvam",
         },
         {
             "id": "local_whisper",
-            "name": "Local Whisper + Local TTS (coming soon)",
+            "name": "Local Whisper + TTS (slower, untested)",
             "model": "whisper-small + browser-tts",
+            "ws_path": "/api/v1/voice/local/live",
             "kind": "local_fallback",
             "languages": ["en", "hi"],
             "configured": whisper_installed and not settings.is_production,
-            "supported": False,
-            "status": "coming_soon",
-            "latency_tier": "coming soon — slower local fallback",
-            "note": "Coming soon — listed only; local Whisper + TTS transport is not implemented yet.",
-            "is_default": False,
+            "supported": True,
+            "status": "implemented_untested",
+            "latency_tier": "slower — local fallback",
+            "note": (
+                "Available locally on Apple Silicon (not yet live-tested)."
+                if (whisper_installed and not settings.is_production)
+                else "Install optional faster-whisper locally (unavailable on cloud Render)."
+            ),
+            "is_default": settings.voice_provider == "local_whisper",
         },
     ]

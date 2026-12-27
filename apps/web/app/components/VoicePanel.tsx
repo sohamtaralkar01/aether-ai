@@ -10,6 +10,7 @@ type VoiceProviderInfo = {
   id: string;
   name: string;
   model: string;
+  ws_path?: string;
   kind: string;
   configured: boolean;
   supported?: boolean;
@@ -335,7 +336,17 @@ export default function VoicePanel({
     setError("");
     const wsBase = apiBase.replace(/^http/, "ws");
     const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") || "" : "";
-    const ws = new WebSocket(`${wsBase}/api/v1/voice/live?token=${encodeURIComponent(token)}`);
+    const providerInfo = providers.find((p) => p.id === selectedProvider);
+    const wsPath =
+      providerInfo?.ws_path ||
+      (selectedProvider === "openai_realtime"
+        ? "/api/v1/voice/openai/live"
+        : selectedProvider === "sarvam"
+          ? "/api/v1/voice/sarvam/live"
+          : selectedProvider === "local_whisper"
+            ? "/api/v1/voice/local/live"
+            : "/api/v1/voice/live");
+    const ws = new WebSocket(`${wsBase}${wsPath}?token=${encodeURIComponent(token)}`);
     wsRef.current = ws;
 
     return new Promise((resolve) => {
@@ -367,6 +378,8 @@ export default function VoicePanel({
             ]);
           } else if (msg.type === "audio" && msg.data) {
             playPcm24k(msg.data);
+          } else if (msg.type === "tts_text" && msg.text) {
+            speakBrief(msg.text);
           } else if (msg.type === "error") {
             setError(msg.message || "Voice error.");
             resolve(null);
@@ -386,7 +399,7 @@ export default function VoicePanel({
         setAudioLevel(0);
       };
     });
-  }, [apiBase, playPcm24k, stopPlayback]);
+  }, [apiBase, playPcm24k, providers, selectedProvider, speakBrief, stopPlayback]);
 
   async function startMic(handsFree: boolean) {
     if (startingMicRef.current || micActiveRef.current) return;
@@ -594,27 +607,26 @@ export default function VoicePanel({
             <select
               value={selectedProvider}
               onChange={(e) => {
-                const chosen = providers.find((p) => p.id === e.target.value);
-                if (chosen && chosen.supported === false) return;
+                if (connected || micActive) disconnect();
                 setSelectedProvider(e.target.value);
+                setError("");
               }}
               aria-label="Select voice provider"
-              style={{ maxWidth: 260 }}
+              style={{ maxWidth: 270 }}
             >
-              {providers.map((p) => {
-                const supported = p.supported !== false;
-                const label = supported
-                  ? `${p.name}${p.configured ? "" : " (not set)"}`
-                  : p.name.toLowerCase().includes("coming soon")
-                    ? p.name
-                    : `${p.name} (coming soon)`;
-                return (
-                  <option key={p.id} value={p.id} disabled={!supported}>
-                    {label}
-                  </option>
-                );
-              })}
-              {providers.length === 0 && <option value="gemini_live">Gemini Live</option>}
+              {providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+              {providers.length === 0 && (
+                <>
+                  <option value="gemini_live">Gemini Live</option>
+                  <option value="openai_realtime">OpenAI Realtime (untested)</option>
+                  <option value="sarvam">Sarvam AI (untested)</option>
+                  <option value="local_whisper">Local Whisper + TTS (slower, untested)</option>
+                </>
+              )}
             </select>
           </label>
 
