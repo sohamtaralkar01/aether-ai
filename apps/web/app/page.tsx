@@ -21,7 +21,6 @@ import {
   LogOut,
   Menu,
   Mic,
-  Moon,
   Network,
   Play,
   Plug,
@@ -29,7 +28,6 @@ import {
   Search,
   Settings2,
   Sparkles,
-  Sun,
   Trash2,
   Upload,
   Workflow,
@@ -1104,10 +1102,6 @@ export default function Home() {
           <span className="brand-version">0.6</span>
         </div>
 
-        <button className="new-chat" onClick={newChat}>
-          <Plus size={14} /> New Chat
-        </button>
-
         <div className="nav-group">
           <div className="nav-label">Platform</div>
           <button className={`nav-item ${view === "dashboard" ? "active" : ""}`} onClick={() => { navigateTo("dashboard"); loadAnalytics(); loadModels(); }}>
@@ -1207,10 +1201,6 @@ export default function Home() {
           </div>
 
           <div className="top-actions">
-            <span className="provider-chip hide-md" title="Google Gemini cloud provider status">
-              <span className={`status-dot ${geminiOnline ? "online" : "offline"}`} />
-              Gemini
-            </span>
             <span className="provider-chip hide-md" title="Local Ollama Qwen status (local development only)">
               <span className={`status-dot ${qwenOnline ? "online" : "warn"}`} />
               Qwen
@@ -1237,9 +1227,6 @@ export default function Home() {
                 ))}
               </select>
             </div>
-            <button className="icon-button" onClick={() => setDark(!dark)} aria-label="Toggle theme">
-              {dark ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
           </div>
         </header>
 
