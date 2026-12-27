@@ -28,6 +28,18 @@ class ChatResponse(BaseModel):
     conversation_id: str
     message: MessageOut
     model: str
+    trial_remaining: int | None = None
+
+
+class FreeTrialStatusOut(BaseModel):
+    enabled: bool
+    model: str
+    daily_limit: int
+    used_today: int
+    remaining_today: int
+    global_daily_limit: int
+    global_remaining_today: int
+    has_own_gemini_key: bool
 
 
 class ModelInfo(BaseModel):

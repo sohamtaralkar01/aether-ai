@@ -328,6 +328,16 @@ export default function Home() {
   // Chat state
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
+  const [trialStatus, setTrialStatus] = useState<{
+    enabled: boolean;
+    model: string;
+    daily_limit: number;
+    used_today: number;
+    remaining_today: number;
+    global_daily_limit: number;
+    global_remaining_today: number;
+    has_own_gemini_key: boolean;
+  } | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [busy, setBusy] = useState(false);
@@ -613,6 +623,7 @@ export default function Home() {
     loadWorkspaces();
     loadModels();
     loadConversations();
+    loadTrialStatus();
     loadAgentTasks();
     loadDocuments();
     loadResearchRuns();
@@ -678,6 +689,15 @@ export default function Home() {
     await loadConversations();
   }
 
+  async function loadTrialStatus() {
+    try {
+      const res = await apiFetch("/api/v1/chat/trial-status");
+      if (res.ok) setTrialStatus(await res.json());
+    } catch {
+      /* Ignore transient error */
+    }
+  }
+
   async function sendMessage(e: FormEvent) {
     e.preventDefault();
     const text = input.trim();
@@ -700,7 +720,7 @@ export default function Home() {
       if (!res.ok) throw new Error(data.detail || "The request failed.");
       setConversationId(data.conversation_id);
       setMessages((prev) => [...prev, { id: data.message.id, role: "assistant", content: data.message.content }]);
-      await loadConversations();
+      await Promise.all([loadConversations(), loadTrialStatus()]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not reach AETHER API.");
     } finally {
@@ -1345,6 +1365,46 @@ export default function Home() {
               </div>
             )}
             {error && <div className="error-banner">{error}</div>}
+            {trialStatus && trialStatus.enabled && !trialStatus.has_own_gemini_key && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  margin: "0 20px 8px",
+                  padding: "8px 12px",
+                  borderRadius: 10,
+                  border: "1px solid var(--border)",
+                  background: "var(--surface-2)",
+                  fontSize: 12,
+                }}
+              >
+                {trialStatus.remaining_today > 0 && trialStatus.global_remaining_today > 0 ? (
+                  <span>
+                    Free trial (<code>gemini-3.5-flash</code>):{" "}
+                    <strong>
+                      {trialStatus.remaining_today}/{trialStatus.daily_limit}
+                    </strong>{" "}
+                    messages left today.
+                  </span>
+                ) : (
+                  <span>
+                    Free trial limit reached. Add your own Gemini API key in <strong>Model Hub</strong> to continue.
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="icon-mini"
+                  onClick={() => navigateTo("models")}
+                  style={{ whiteSpace: "nowrap" }}
+                >
+                  {trialStatus.remaining_today > 0 && trialStatus.global_remaining_today > 0
+                    ? "Add Own Key"
+                    : "Open Model Hub"}
+                </button>
+              </div>
+            )}
             <div className="composer-wrap">
               <form className="composer" onSubmit={sendMessage}>
                 <textarea

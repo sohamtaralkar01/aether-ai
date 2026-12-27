@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = ""
 
+    # Limited free trial for gemini-3.5-flash chat only (agents & research stay BYOK only)
+    free_trial_enabled: bool = True
+    free_trial_model: str = "gemini-3.5-flash"
+    free_trial_per_user_daily: int = 50
+    free_trial_global_daily: int = 500
+
     # Optional permitted web search provider (server-side only)
     tavily_api_key: str = ""
     research_search_timeout_seconds: float = 12

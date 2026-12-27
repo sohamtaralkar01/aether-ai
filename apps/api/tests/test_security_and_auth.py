@@ -39,7 +39,9 @@ def test_auth_register_login_isolation_and_401(monkeypatch):
         assert bad_login.status_code == 401
 
         # User A creates a conversation & memory note
-        with patch("app.routers.chat.generate", new=AsyncMock(return_value=("Hi Alice", "qwen3.5:4b"))):
+        from app.services.model_gateway import ModelResult
+        fake = ModelResult(content="Hi Alice", model="qwen3.5:4b", provider="ollama")
+        with patch("app.routers.chat.generate_with_metadata", new=AsyncMock(return_value=fake)):
             chat_a = client.post("/api/v1/chat", json={"message": "Hello"}, headers=headers_a)
         assert chat_a.status_code == 200
         conv_a_id = chat_a.json()["conversation_id"]

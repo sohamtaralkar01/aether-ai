@@ -2,11 +2,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
+from app.services.model_gateway import ModelResult
 
 
 def test_conversations_and_chat_persistence():
     with TestClient(app) as client:
-        with patch("app.routers.chat.generate", new=AsyncMock(return_value=("Hello from AETHER!", "qwen3.5:4b"))):
+        fake = ModelResult(content="Hello from AETHER!", model="qwen3.5:4b", provider="ollama")
+        with patch("app.routers.chat.generate_with_metadata", new=AsyncMock(return_value=fake)):
             res = client.post("/api/v1/chat", json={"message": "Say hello"})
         assert res.status_code == 200
         body = res.json()

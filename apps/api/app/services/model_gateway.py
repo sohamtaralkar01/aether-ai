@@ -5,6 +5,7 @@ import httpx
 from sqlalchemy import select
 from ..config import settings
 from .crypto import decrypt_secret
+from .free_trial import FreeTrialExceeded, is_free_trial_eligible, reserve_free_trial_message
 from .providers import PROVIDER_CATALOG
 
 
@@ -21,6 +22,7 @@ class ModelResult:
     completion_tokens: int | None = None
     latency_ms: int = 0
     estimated_cost_usd: float | None = None
+    trial_remaining: int | None = None
 
 
 @dataclass(slots=True)
@@ -392,6 +394,7 @@ async def generate_with_metadata(
     max_tokens: int | None = None,
     user_id: str | None = None,
     feature: str = "chat",
+    db_session=None,
 ) -> ModelResult:
     candidates: list[str] = [model or settings.model]
     if settings.fallback_model and settings.fallback_model not in candidates:
@@ -404,22 +407,39 @@ async def generate_with_metadata(
         provider, resolved_name = _resolve_provider(candidate)
 
         if provider != "ollama":
-            # Signed-in user calls MUST use ONLY that user's decrypted BYOK key — never fall back to global key.
+            trial_remaining: int | None = None
+            # Signed-in user calls MUST use ONLY that user's decrypted BYOK key,
+            # except the limited daily free trial strictly for gemini-3.5-flash chat.
             if user_id is not None:
                 try:
                     creds = await _resolve_user_byok_credentials(user_id, provider)
                 except ModelUnavailable as exc:
-                    await record_model_usage(
-                        user_id=user_id,
-                        provider=provider,
-                        model=resolved_name,
-                        feature=feature,
-                        prompt_tokens=0,
-                        completion_tokens=0,
-                        latency_ms=0,
-                        status="error",
+                    can_try_trial = (
+                        "no active byok api key" in str(exc).lower()
+                        and is_free_trial_eligible(provider, resolved_name, feature)
                     )
-                    raise exc
+                    if not can_try_trial:
+                        await record_model_usage(
+                            user_id=user_id,
+                            provider=provider,
+                            model=resolved_name,
+                            feature=feature,
+                            prompt_tokens=0,
+                            completion_tokens=0,
+                            latency_ms=0,
+                            status="error",
+                        )
+                        raise exc
+                    trial_key, trial_base_url, trial_remaining = await reserve_free_trial_message(
+                        user_id,
+                        session=db_session,
+                    )
+                    creds = _ByokCredentials(
+                        provider="gemini_trial",
+                        protocol="openai_compatible",
+                        base_url=trial_base_url,
+                        api_key=trial_key,
+                    )
             else:
                 if not settings.openai_configured:
                     raise ModelUnavailable("Hosted OpenAI-compatible provider is not configured.")
@@ -462,6 +482,7 @@ async def generate_with_metadata(
                             latency_ms=result.latency_ms,
                             status="ok",
                         )
+                    result.trial_remaining = trial_remaining
                     return result
                 except ModelUnavailable as exc:
                     last_error = exc

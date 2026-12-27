@@ -262,6 +262,7 @@ def test_byok_gemini_only_key_works_for_chat_agent_and_research(monkeypatch):
     monkeypatch.setattr(settings, "openai_api_key", "sk-GLOBAL-DO-NOT-USE-99999")
     monkeypatch.setattr(settings, "openai_base_url", "https://generativelanguage.googleapis.com/v1beta/openai")
     monkeypatch.setattr(settings, "openai_model", "gemini-3.5-flash")
+    monkeypatch.setattr(settings, "free_trial_enabled", False)
     monkeypatch.setattr(settings, "max_retries", 0)
 
     seen_auth: list[str] = []

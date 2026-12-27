@@ -2,9 +2,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import Conversation, Message, get_session
-from ..schemas import ChatRequest, ChatResponse, ConversationOut, MessageOut
+from ..schemas import ChatRequest, ChatResponse, ConversationOut, FreeTrialStatusOut, MessageOut
 from ..services.auth import AuthUser
-from ..services.model_gateway import ModelUnavailable, generate
+from ..services.free_trial import FreeTrialExceeded, get_free_trial_status
+from ..services.model_gateway import ModelUnavailable, generate_with_metadata
 from ..services.rate_limit import limit_llm_requests, limit_read_requests
 
 router = APIRouter(prefix="/api/v1", tags=["chat"])
@@ -65,6 +66,11 @@ async def delete_conversation(
     return {"deleted": True, "id": conversation_id}
 
 
+@router.get("/chat/trial-status", response_model=FreeTrialStatusOut)
+async def chat_trial_status(user: AuthUser = Depends(limit_read_requests)):
+    return await get_free_trial_status(user.id)
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     payload: ChatRequest,
@@ -102,18 +108,27 @@ async def chat(
     model_messages.append({"role": "user", "content": payload.message})
 
     try:
-        answer, selected_model = await generate(
+        result = await generate_with_metadata(
             model_messages,
             payload.model,
             user_id=user.id,
             feature="chat",
+            db_session=session,
         )
+    except FreeTrialExceeded as exc:
+        await session.rollback()
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except ModelUnavailable as exc:
         await session.rollback()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    assistant_message = Message(conversation_id=conversation.id, role="assistant", content=answer)
+    assistant_message = Message(conversation_id=conversation.id, role="assistant", content=result.content)
     session.add(assistant_message)
     await session.commit()
     await session.refresh(assistant_message)
-    return ChatResponse(conversation_id=conversation.id, message=assistant_message, model=selected_model)
+    return ChatResponse(
+        conversation_id=conversation.id,
+        message=assistant_message,
+        model=result.model,
+        trial_remaining=result.trial_remaining,
+    )
