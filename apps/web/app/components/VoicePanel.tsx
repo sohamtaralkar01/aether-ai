@@ -36,6 +36,26 @@ type TranscriptLine = {
   text: string;
 };
 
+function downsampleTo16k(input: Float32Array, inputSampleRate: number): Float32Array {
+  const targetRate = 16000;
+  if (inputSampleRate === targetRate) return input;
+  const ratio = inputSampleRate / targetRate;
+  const outLength = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += input[j];
+      count += 1;
+    }
+    out[i] = count > 0 ? sum / count : input[start] || 0;
+  }
+  return out;
+}
+
 function float32ToPcm16Base64(samples: Float32Array): string {
   const buf = new ArrayBuffer(samples.length * 2);
   const view = new DataView(buf);
@@ -176,9 +196,13 @@ export default function VoicePanel({
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const procRef = useRef<ScriptProcessorNode | null>(null);
+  const muteGainRef = useRef<GainNode | null>(null);
   const voiceStateRef = useRef<VoiceState>("idle");
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const turnSentRef = useRef(false);
+  const micActiveRef = useRef(false);
+  const startingMicRef = useRef(false);
+  const holdCanceledRef = useRef(false);
 
   useEffect(() => {
     voiceStateRef.current = voiceState;
@@ -217,6 +241,9 @@ export default function VoicePanel({
       outCtxRef.current = new AudioContext({ sampleRate: 24000 });
     }
     const ctx = outCtxRef.current;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
     const binary = atob(base64);
     const len = binary.length;
     const buf = new ArrayBuffer(len);
@@ -249,19 +276,25 @@ export default function VoicePanel({
   }, [stopPlayback]);
 
   const stopMic = useCallback(() => {
+    const wasActive = micActiveRef.current;
+    holdCanceledRef.current = true;
+    startingMicRef.current = false;
+    micActiveRef.current = false;
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
     procRef.current?.disconnect();
     procRef.current = null;
+    muteGainRef.current?.disconnect();
+    muteGainRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     audioCtxRef.current?.close().catch(() => {});
     audioCtxRef.current = null;
     setMicActive(false);
     setAudioLevel(0);
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
+    if (wasActive && wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "stop_listening" }));
     }
   }, []);
@@ -337,34 +370,74 @@ export default function VoicePanel({
   }, [apiBase, playPcm24k, stopPlayback]);
 
   async function startMic(handsFree: boolean) {
+    if (startingMicRef.current || micActiveRef.current) return;
     setError("");
+    holdCanceledRef.current = false;
+    startingMicRef.current = true;
+    turnSentRef.current = false;
+
+    // Pre-warm output AudioContext inside user gesture so browser autoplay never mutes replies.
+    if (!outCtxRef.current) {
+      try {
+        outCtxRef.current = new AudioContext({ sampleRate: 24000 });
+      } catch {
+        outCtxRef.current = new AudioContext();
+      }
+    }
+    if (outCtxRef.current.state === "suspended") {
+      outCtxRef.current.resume().catch(() => {});
+    }
+
     const ws = await ensureConnected();
-    if (!ws) return;
+    if (!ws || holdCanceledRef.current) {
+      startingMicRef.current = false;
+      return;
+    }
     if (voiceStateRef.current === "speaking") {
       interruptReply();
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (holdCanceledRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        startingMicRef.current = false;
+        return;
+      }
       setMicDenied(false);
       streamRef.current = stream;
-      const ctx = new AudioContext({ sampleRate: 16000 });
+
+      const ctx = new AudioContext();
       audioCtxRef.current = ctx;
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
       const source = ctx.createMediaStreamSource(stream);
       const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const muteGain = ctx.createGain();
+      muteGain.gain.value = 0;
       procRef.current = processor;
+      muteGainRef.current = muteGain;
 
-      const VAD_THRESHOLD = 0.08;
+      const VAD_THRESHOLD = 0.04;
+      const BARGE_IN_THRESHOLD = 0.1;
       processor.onaudioprocess = (e) => {
-        if (ws.readyState !== WebSocket.OPEN) return;
-        const input = e.inputBuffer.getChannelData(0);
+        if (ws.readyState !== WebSocket.OPEN || !micActiveRef.current) return;
+        const rawInput = e.inputBuffer.getChannelData(0);
+        const input = downsampleTo16k(rawInput, ctx.sampleRate);
         let sum = 0;
         for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
-        const rms = Math.min(1, Math.sqrt(sum / input.length) * 4);
+        const rms = Math.min(1, Math.sqrt(sum / input.length) * 4.5);
         setAudioLevel(rms);
 
         if (handsFree) {
           // Barge-in when user talks over Aether
-          if (rms > VAD_THRESHOLD * 1.4 && voiceStateRef.current === "speaking") {
+          if (rms > BARGE_IN_THRESHOLD && voiceStateRef.current === "speaking") {
             interruptReply();
           }
           if (rms > VAD_THRESHOLD) {
@@ -387,10 +460,15 @@ export default function VoicePanel({
       };
 
       source.connect(processor);
-      processor.connect(ctx.destination);
+      processor.connect(muteGain);
+      muteGain.connect(ctx.destination);
+      startingMicRef.current = false;
+      micActiveRef.current = true;
       setMicActive(true);
       setVoiceState("listening");
     } catch {
+      startingMicRef.current = false;
+      micActiveRef.current = false;
       setMicDenied(true);
       setError("Microphone permission denied or unavailable. Use the text fallback below.");
     }
@@ -547,11 +625,16 @@ export default function VoicePanel({
             <button
               type="button"
               className="run-button"
-              style={{ width: "100%", height: 48, marginBottom: 10 }}
-              onPointerDown={() => startMic(false)}
-              onPointerUp={stopMic}
-              onPointerLeave={() => { if (micActive) stopMic(); }}
-              onPointerCancel={() => { if (micActive) stopMic(); }}
+              style={{ width: "100%", height: 48, marginBottom: 10, touchAction: "none" }}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                startMic(false);
+              }}
+              onPointerUp={(e) => {
+                e.currentTarget.releasePointerCapture?.(e.pointerId);
+                stopMic();
+              }}
+              onPointerCancel={stopMic}
             >
               {micActive ? <Radio size={16} /> : micDenied ? <MicOff size={16} /> : <Mic size={16} />}
               {micActive ? "Listening... release to send" : "Hold to Talk"}

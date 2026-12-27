@@ -4,6 +4,7 @@ from app.main import app
 from app.services.voice import (
     BILINGUAL_SYSTEM_INSTRUCTION,
     build_audio_input_payload,
+    build_audio_stream_end_payload,
     build_setup_payload,
     build_text_input_payload,
 )
@@ -17,6 +18,8 @@ def test_gemini_live_payload_builders():
     assert "Hinglish" in BILINGUAL_SYSTEM_INSTRUCTION
     audio_msg = build_audio_input_payload("AAAA", 16000)
     assert audio_msg["realtimeInput"]["mediaChunks"][0]["mimeType"] == "audio/pcm;rate=16000"
+    end_msg = build_audio_stream_end_payload()
+    assert end_msg == {"realtimeInput": {"audioStreamEnd": True}}
     text_msg = build_text_input_payload("Namaste")
     assert text_msg["clientContent"]["turnComplete"] is True
 

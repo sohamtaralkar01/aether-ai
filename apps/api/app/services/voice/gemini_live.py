@@ -62,6 +62,10 @@ def build_audio_input_payload(pcm16_b64: str, sample_rate: int = 16000) -> dict:
     }
 
 
+def build_audio_stream_end_payload() -> dict:
+    return {"realtimeInput": {"audioStreamEnd": True}}
+
+
 def build_text_input_payload(text: str) -> dict:
     return {
         "clientContent": {

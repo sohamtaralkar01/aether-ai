@@ -10,6 +10,7 @@ from ..services.auth import AuthUser, decode_access_token
 from ..services.rate_limit import limit_read_requests
 from ..services.voice import (
     build_audio_input_payload,
+    build_audio_stream_end_payload,
     build_gemini_live_ws_url,
     build_setup_payload,
     build_text_input_payload,
@@ -162,6 +163,7 @@ async def voice_live_ws(
                         turn_started_at = time.perf_counter()
                         ttfa_sent = False
                         await websocket.send_json({"type": "state", "state": "thinking", "level": 0.15})
+                        await upstream.send(json.dumps(build_audio_stream_end_payload()))
                     elif mtype == "interrupt":
                         turn_started_at = time.perf_counter()
                         ttfa_sent = False
