@@ -1403,3 +1403,558 @@ code, pre, .mono {
   .timeline-row { flex-direction: column; gap: 6px; }
   .auth-card { padding: 24px 20px; }
 }
+
+/* ── Phase 3 Deep Indigo Space Stage Shell (#0C0A24) ──────────────────────── */
+.aether-stage-root {
+  --ae-bg: #0C0A24;
+  --ae-surface: #181440;
+  --ae-surface-2: #201B52;
+  --ae-border: rgba(234, 242, 255, 0.14);
+  --ae-text: #EAF2FF;
+  --ae-muted: rgba(234, 242, 255, 0.62);
+  --ae-cyan: #4DE1FF;
+  --ae-violet: #8B6CFF;
+  --ae-saffron: #FFA63D;
+
+  display: flex;
+  min-height: 100dvh;
+  width: 100%;
+  background: var(--ae-bg);
+  color: var(--ae-text);
+  font-family: var(--font-inter), var(--font-devanagari), system-ui, sans-serif;
+}
+
+.aether-slim-nav {
+  width: 72px;
+  flex-shrink: 0;
+  background: var(--ae-surface);
+  border-right: 1px solid var(--ae-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: calc(14px + env(safe-area-inset-top)) 6px calc(14px + env(safe-area-inset-bottom));
+}
+
+.aether-slim-logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--ae-cyan), var(--ae-violet));
+  color: #0C0A24;
+  display: grid;
+  place-items: center;
+  margin-bottom: 12px;
+}
+
+.aether-slim-btn {
+  width: 58px;
+  padding: 8px 4px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ae-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.aether-slim-btn:hover,
+.aether-slim-btn.active {
+  background: var(--ae-surface-2);
+  border-color: var(--ae-border);
+  color: var(--ae-text);
+}
+
+.aether-slim-btn.active {
+  color: var(--ae-cyan);
+}
+
+.aether-stage-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+
+.aether-stage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--ae-border);
+}
+
+.aether-stage-header h1 {
+  font-family: var(--font-space-grotesk), var(--font-inter), sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--ae-text);
+}
+
+.aether-stage-header small {
+  font-size: 11px;
+  color: var(--ae-muted);
+}
+
+.aether-slim-toggle {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--ae-border);
+  background: var(--ae-surface);
+  color: var(--ae-text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.aether-stage-center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  min-height: 320px;
+}
+
+.aether-core-2d-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.aether-core-2d {
+  width: 196px;
+  height: 196px;
+  border-radius: 50%;
+  border: 2px solid var(--ae-cyan);
+  padding: 14px;
+  display: grid;
+  place-items: center;
+  transition: transform 90ms linear, box-shadow 200ms ease, border-color 200ms ease;
+}
+
+.aether-core-2d-inner {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+}
+
+.aether-core-caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ae-muted);
+}
+
+.aether-core-caption strong {
+  font-family: var(--font-space-grotesk), sans-serif;
+  letter-spacing: 0.14em;
+  font-size: 11px;
+}
+
+.aether-command-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 20px 18px;
+  padding: 8px 10px;
+  background: var(--ae-surface);
+  border: 1px solid var(--ae-border);
+  border-radius: 14px;
+}
+
+.aether-command-bar input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--ae-text);
+  font-family: var(--font-inter), var(--font-devanagari), sans-serif;
+  font-size: 14px;
+}
+
+.aether-command-bar input::placeholder {
+  color: var(--ae-muted);
+}
+
+.aether-command-bar select {
+  background: var(--ae-surface-2);
+  border: 1px solid var(--ae-border);
+  color: var(--ae-text);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  max-width: 150px;
+}
+
+.aether-mic-btn,
+.aether-send-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--ae-border);
+  background: var(--ae-surface-2);
+  color: var(--ae-text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.aether-mic-btn.listening {
+  background: var(--ae-saffron);
+  color: #0C0A24;
+  border-color: var(--ae-saffron);
+}
+
+.aether-send-btn {
+  background: var(--ae-cyan);
+  color: #0C0A24;
+  border-color: var(--ae-cyan);
+}
+
+.aether-send-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.aether-right-panel {
+  width: 300px;
+  flex-shrink: 0;
+  background: var(--ae-surface);
+  border-left: 1px solid var(--ae-border);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
+
+.aether-panel-section h2 {
+  font-family: var(--font-space-grotesk), sans-serif;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--ae-muted);
+  margin: 0 0 10px;
+}
+
+.aether-empty {
+  font-size: 12px;
+  color: var(--ae-muted);
+  margin: 0;
+  line-height: 1.5;
+}
+
+.aether-transcript-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aether-turn,
+.aether-citation {
+  background: var(--ae-surface-2);
+  border: 1px solid var(--ae-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.aether-turn small,
+.aether-citation small {
+  display: block;
+  font-size: 10px;
+  color: var(--ae-cyan);
+  margin-bottom: 3px;
+}
+
+.aether-turn.user small {
+  color: var(--ae-cyan);
+}
+
+.aether-core-3d-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+}
+
+.aether-core-3d-canvas {
+  width: min(440px, 82vw);
+  height: min(440px, 52dvh);
+  min-height: 260px;
+}
+
+.aether-core-3d-with-orbit {
+  width: min(760px, 94vw);
+  height: min(480px, 58dvh);
+  min-height: 300px;
+}
+
+.aether-stage-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.aether-node-label {
+  background: rgba(24, 20, 64, 0.88);
+  color: #EAF2FF;
+  border: 1px solid rgba(234, 242, 255, 0.22);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-family: var(--font-space-grotesk), sans-serif;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.aether-node-label.running {
+  border-color: #4DE1FF;
+  color: #4DE1FF;
+  box-shadow: 0 0 12px rgba(77, 225, 255, 0.45);
+}
+
+.aether-node-label.done {
+  border-color: #8B6CFF;
+  color: #EAF2FF;
+}
+
+.aether-node-label.error {
+  border-color: #ff6b7a;
+  color: #ff6b7a;
+}
+
+.aether-node-label.selected {
+  border-color: #EAF2FF;
+  background: rgba(77, 225, 255, 0.16);
+}
+
+.aether-agent-inspector {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  width: min(340px, calc(100% - 32px));
+  background: #181440;
+  border: 1px solid rgba(234, 242, 255, 0.2);
+  border-radius: 14px;
+  padding: 14px 16px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  z-index: 20;
+}
+
+.aether-inspector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.aether-inspector-head h3 {
+  margin: 0;
+  font-family: var(--font-space-grotesk), sans-serif;
+  font-size: 15px;
+  color: #EAF2FF;
+}
+
+.aether-inspector-head small {
+  font-size: 11px;
+  color: var(--ae-muted);
+}
+
+.aether-inspector-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
+}
+
+.aether-inspector-grid dt {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ae-muted);
+  margin-bottom: 2px;
+}
+
+.aether-inspector-grid dd {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #EAF2FF;
+  word-break: break-word;
+}
+
+.aether-inspector-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.aether-core-loading {
+  font-size: 13px;
+  color: var(--ae-muted);
+  letter-spacing: 0.04em;
+}
+
+.aether-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.aether-stage-title {
+  min-width: 0;
+}
+
+.aether-stage-title small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aether-mode-toggle {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(234, 242, 255, 0.22);
+  background: var(--ae-surface-2);
+  color: var(--ae-text);
+  font-family: var(--font-space-grotesk), sans-serif;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.aether-mode-toggle.active {
+  border-color: var(--ae-cyan);
+  color: var(--ae-cyan);
+}
+
+.aether-2d-agent-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 520px;
+  padding: 4px 12px 0;
+}
+
+.aether-stage-root button:focus-visible,
+.aether-stage-root input:focus-visible,
+.aether-stage-root select:focus-visible {
+  outline: 2px solid var(--ae-cyan);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aether-core-2d,
+  .aether-node-label,
+  .aether-slim-btn,
+  .aether-mode-toggle,
+  .aether-mic-btn,
+  .aether-send-btn,
+  .aether-agent-inspector {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+.aether-turn p,
+.aether-citation p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ae-text);
+}
+
+@media (max-width: 900px) {
+  .aether-stage-root { flex-direction: column; }
+  .aether-slim-nav {
+    width: 100%;
+    flex-direction: row;
+    justify-content: space-around;
+    padding: calc(6px + env(safe-area-inset-top)) 6px 6px;
+    border-right: 0;
+    border-bottom: 1px solid var(--ae-border);
+  }
+  .aether-slim-btn span {
+    font-size: 10px;
+  }
+  .aether-slim-logo { display: none; }
+  .aether-stage-header {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .aether-core-3d-with-orbit {
+    width: 100%;
+    height: min(360px, 46dvh);
+    min-height: 240px;
+  }
+  .aether-agent-inspector {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 46dvh;
+    overflow-y: auto;
+  }
+  .aether-right-panel {
+    width: 100%;
+    border-left: 0;
+    border-top: 1px solid var(--ae-border);
+    max-height: 220px;
+    padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+  }
+  .aether-command-bar {
+    flex-wrap: wrap;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+  .aether-command-bar input {
+    font-size: 16px;
+    min-width: 0;
+    flex: 1 1 140px;
+  }
+  .aether-command-bar select {
+    max-width: 120px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 520px) {
+  .aether-mode-toggle {
+    padding: 0 8px;
+    font-size: 11px;
+  }
+  .aether-command-bar select {
+    max-width: 96px;
+  }
+  .aether-inspector-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
