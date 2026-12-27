@@ -64,7 +64,7 @@ type ModelInfo = {
 type AgentTask = {
   id: string;
   goal: string;
-  status: "queued" | "running" | "completed" | "failed" | "budget_exceeded";
+  status: "queued" | "running" | "completed" | "failed" | "budget_exceeded" | "cancelled";
   model: string;
   plan_json: string | null;
   final_answer: string | null;
@@ -655,6 +655,26 @@ export default function Home() {
     } finally {
       setAgentBusy(false);
     }
+  }
+
+  async function cancelTask(taskId: string) {
+    const res = await apiFetch(`/api/v1/agents/tasks/${taskId}/cancel`, { method: "POST" });
+    if (res.ok) await loadTaskDetail(taskId);
+  }
+
+  async function retryTask(taskId: string) {
+    const res = await apiFetch(`/api/v1/agents/tasks/${taskId}/retry`, { method: "POST" });
+    if (res.ok) {
+      const created: AgentTask = await res.json();
+      setActiveTask(created);
+      setTaskEvents([]);
+      await loadAgentTasks();
+    }
+  }
+
+  async function approveTask(taskId: string) {
+    const res = await apiFetch(`/api/v1/agents/tasks/${taskId}/approve`, { method: "POST" });
+    if (res.ok) await loadTaskDetail(taskId);
   }
 
   async function handleUpload(file: File | null) {
@@ -1317,12 +1337,27 @@ export default function Home() {
                 ) : (
                   <>
                     <div className="monitor-head">
-                      <span className={`badge ${activeTask.status}`}>
-                        {activeTask.status === "completed" && <CheckCircle2 size={11} />}
-                        {activeTask.status === "failed" && <AlertCircle size={11} />}
-                        {(activeTask.status === "running" || activeTask.status === "queued") && <Clock size={11} />}
-                        {activeTask.status.replace("_", " ")}
-                      </span>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                        <span className={`badge ${activeTask.status}`}>
+                          {activeTask.status === "completed" && <CheckCircle2 size={11} />}
+                          {activeTask.status === "failed" && <AlertCircle size={11} />}
+                          {(activeTask.status === "running" || activeTask.status === "queued") && <Clock size={11} />}
+                          {activeTask.status.replace("_", " ")}
+                        </span>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          {(activeTask.status === "running" || activeTask.status === "queued") && (
+                            <button className="icon-button" style={{ width: "auto", padding: "0 10px", fontSize: 11 }} onClick={() => cancelTask(activeTask.id)}>
+                              Cancel
+                            </button>
+                          )}
+                          <button className="icon-button" style={{ width: "auto", padding: "0 10px", fontSize: 11 }} onClick={() => approveTask(activeTask.id)}>
+                            Approve
+                          </button>
+                          <button className="icon-button" style={{ width: "auto", padding: "0 10px", fontSize: 11 }} onClick={() => retryTask(activeTask.id)}>
+                            Retry
+                          </button>
+                        </div>
+                      </div>
                       <h3>{activeTask.goal}</h3>
                       <div className="telemetry">
                         <span>Model: <strong>{activeTask.model}</strong></span>
