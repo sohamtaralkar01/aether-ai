@@ -837,7 +837,7 @@ export default function Home() {
                 onChange={(e) => setSelectedModel(e.target.value)}
                 aria-label="Select model"
               >
-                {models.length === 0 && <option value="">Ollama offline</option>}
+                {models.length === 0 && <option value="">Sign in to load models</option>}
                 {models.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}{m.size_gb ? ` (${m.size_gb} GB)` : ""}

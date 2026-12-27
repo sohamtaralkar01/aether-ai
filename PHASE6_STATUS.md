@@ -111,8 +111,8 @@ You already have accounts on all 5 required services (note: free tiers have usag
 - **Local (your MacBook):** Ollama (`qwen3.5:4b` + `nomic-embed-text`) is connected and working.
 - **Cloud (Render):** Our existing [model_gateway.py](file:///Users/soham_1901/Downloads/aether/apps/api/app/services/model_gateway.py) already supports **Google AI Studio (Gemini)** through its OpenAI-compatible endpoint — **no code rewrite needed for chat & agents**:
   - `AETHER_OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`
-  - `AETHER_OPENAI_MODEL=gemini-2.5-flash` *(or whichever free-tier Gemini model is enabled in your AI Studio)*
-  - `AETHER_MODEL=openai:gemini-2.5-flash` *(tells Render to use Gemini instead of Ollama)*
+  - `AETHER_OPENAI_MODEL=gemini-3.5-flash-lite` *(or whichever free-tier Gemini model is enabled in your AI Studio)*
+  - `AETHER_MODEL=openai:gemini-3.5-flash-lite` *(tells Render to use Gemini instead of Ollama)*
   - `AETHER_OPENAI_API_KEY` *(paste ONLY into Render's dashboard — never in chat or GitHub)*
 - **Embeddings note:** `apps/api/app/services/rag/embeddings.py` still only calls local Ollama (`/api/embed`). To make Knowledge Base upload/search work on Render too, we can add a Gemini embeddings option during Phase 6 prep.
 
