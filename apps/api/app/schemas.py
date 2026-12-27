@@ -286,5 +286,65 @@ class UserOut(BaseModel):
 
 class AuthResponse(BaseModel):
     access_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"
     user: UserOut
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str | None = None
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = None
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class WorkspaceCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    default_model: str | None = Field(default=None, max_length=120)
+
+
+class WorkspaceOut(BaseModel):
+    id: str
+    name: str
+    slug: str
+    owner_id: str
+    role: str
+    default_model: str | None = None
+    created_at: datetime
+
+
+class WorkspaceMemberInvite(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    role: str = Field(default="member")
+
+
+class WorkspaceMemberOut(BaseModel):
+    id: str
+    workspace_id: str
+    user_id: str
+    email: str
+    display_name: str
+    role: str
+    created_at: datetime
+
+
+class AuditLogOut(BaseModel):
+    id: str
+    user_id: str | None = None
+    workspace_id: str | None = None
+    action: str
+    resource_type: str
+    resource_id: str | None = None
+    metadata_json: str | None = None
+    created_at: datetime
+    model_config = {"from_attributes": True}

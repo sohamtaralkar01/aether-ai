@@ -10,14 +10,20 @@ import {
   BrainCircuit,
   CheckCircle2,
   Clock,
+  Cpu,
+  Database,
   ExternalLink,
   FileText,
+  FolderOpen,
+  LayoutDashboard,
+  ListChecks,
   Lock,
   LogOut,
   Menu,
   Moon,
   Network,
   Play,
+  Plug,
   Plus,
   Search,
   Settings2,
@@ -26,9 +32,25 @@ import {
   Trash2,
   Upload,
   Workflow,
+  Zap,
 } from "lucide-react";
 
-type View = "chat" | "agents" | "research" | "knowledge" | "graph" | "analytics" | "settings";
+type View =
+  | "dashboard"
+  | "chat"
+  | "agents"
+  | "tasks"
+  | "research"
+  | "knowledge"
+  | "documents"
+  | "memory"
+  | "graph"
+  | "models"
+  | "automation"
+  | "integrations"
+  | "analytics"
+  | "settings";
+
 type Message = { id: string; role: "user" | "assistant"; content: string };
 type Conversation = { id: string; title: string };
 type ModelInfo = {
@@ -177,18 +199,52 @@ type AuthUser = {
   display_name: string;
   is_authenticated: boolean;
 };
-
-function parseStringArray(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
+type Workspace = {
+  id: string;
+  name: string;
+  role: string;
+};
+type ProviderCatalogItem = {
+  id: string;
+  name: string;
+  protocol: string;
+  default_base_url: string;
+  default_model: string;
+  requires_api_key: boolean;
+  local_only: boolean;
+};
+type ProviderConfigItem = {
+  id: string;
+  provider: string;
+  display_name: string;
+  base_url: string;
+  masked_key: string | null;
+  default_model: string;
+  enabled: boolean;
+  is_default: boolean;
+  last_status: string | null;
+  last_latency_ms: number | null;
+  last_error: string | null;
+};
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+const VIEW_LABELS: Record<View, string> = {
+  dashboard: "Dashboard",
+  chat: "AI Workspace",
+  agents: "Agents",
+  tasks: "Tasks",
+  research: "Research Studio",
+  knowledge: "Knowledge Base",
+  documents: "Documents",
+  memory: "Memory",
+  graph: "Knowledge Graph",
+  models: "Model Hub",
+  automation: "Automation Studio",
+  integrations: "Integrations",
+  analytics: "Analytics",
+  settings: "Settings",
+};
 
 function parsePlan(planJson: string | null): PlanStep[] {
   if (!planJson) return [];
@@ -200,10 +256,31 @@ function parsePlan(planJson: string | null): PlanStep[] {
   }
 }
 
+function parseStringArray(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function Home() {
   const [dark, setDark] = useState(true);
-  const [view, setView] = useState<View>("chat");
+  const [view, setView] = useState<View>("dashboard");
   const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  // Auth state (immediate login gate; zero guest bypass)
+  const [authChecked, setAuthChecked] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authName, setAuthName] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
 
   // Models
   const [models, setModels] = useState<ModelInfo[]>([]);
@@ -226,7 +303,7 @@ export default function Home() {
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentError, setAgentError] = useState("");
 
-  // Knowledge Base (RAG) state
+  // Knowledge Base / Documents state
   const [documents, setDocuments] = useState<DocRecord[]>([]);
   const [uploading, setUploading] = useState(false);
   const [kbQuery, setKbQuery] = useState("");
@@ -256,23 +333,37 @@ export default function Home() {
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
 
-  // Auth state
-  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authName, setAuthName] = useState("");
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState("");
+  // Model Hub (BYOK) state
+  const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogItem[]>([]);
+  const [providerConfigs, setProviderConfigs] = useState<ProviderConfigItem[]>([]);
+  const [newProviderId, setNewProviderId] = useState("gemini");
+  const [newProviderKey, setNewProviderKey] = useState("");
+  const [newProviderModel, setNewProviderModel] = useState("");
+  const [providerBusy, setProviderBusy] = useState(false);
+  const [providerMsg, setProviderMsg] = useState("");
 
-  const apiFetch = useCallback(async (path: string, init: RequestInit = {}) => {
+  const apiFetch = useCallback(async (path: string, init: RequestInit = {}, allowRefresh = true): Promise<Response> => {
     const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") : null;
     const headers = new Headers(init.headers || {});
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    const res = await fetch(`${API}${path}`, { ...init, headers });
-    if (res.status === 401) {
-      setAuthModalOpen(true);
+    const res = await fetch(`${API}${path}`, { ...init, headers, credentials: "include" });
+    if (res.status === 401 && allowRefresh && typeof window !== "undefined") {
+      const refreshRes = await fetch(`${API}/api/v1/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ refresh_token: localStorage.getItem("aether_refresh") || undefined }),
+      });
+      if (refreshRes.ok) {
+        const refreshed = await refreshRes.json();
+        localStorage.setItem("aether_token", refreshed.access_token);
+        if (refreshed.refresh_token) localStorage.setItem("aether_refresh", refreshed.refresh_token);
+        setCurrentUser(refreshed.user);
+        return apiFetch(path, init, false);
+      }
+      localStorage.removeItem("aether_token");
+      localStorage.removeItem("aether_refresh");
+      setCurrentUser(null);
     }
     return res;
   }, []);
@@ -285,7 +376,16 @@ export default function Home() {
       setModels(data.models || []);
       setSelectedModel((prev) => prev || data.default_model || data.models?.[0]?.id || "");
     } catch {
-      /* API may be starting */
+      /* API offline */
+    }
+  }, [apiFetch]);
+
+  const loadWorkspaces = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/v1/workspaces");
+      if (res.ok) setWorkspaces(await res.json());
+    } catch {
+      /* API offline */
     }
   }, [apiFetch]);
 
@@ -294,19 +394,16 @@ export default function Home() {
       const res = await apiFetch("/api/v1/conversations");
       if (res.ok) setConversations(await res.json());
     } catch {
-      /* API may not be running yet */
+      /* API offline */
     }
   }, [apiFetch]);
 
   const loadAgentTasks = useCallback(async () => {
     try {
       const res = await apiFetch("/api/v1/agents/tasks");
-      if (res.ok) {
-        const list: AgentTask[] = await res.json();
-        setAgentTasks(list);
-      }
+      if (res.ok) setAgentTasks(await res.json());
     } catch {
-      /* API may not be running yet */
+      /* API offline */
     }
   }, [apiFetch]);
 
@@ -321,11 +418,9 @@ export default function Home() {
         setActiveTask(task);
         setAgentTasks((prev) => prev.map((item) => (item.id === task.id ? task : item)));
       }
-      if (eRes.ok) {
-        setTaskEvents(await eRes.json());
-      }
+      if (eRes.ok) setTaskEvents(await eRes.json());
     } catch {
-      /* Ignore transient polling error */
+      /* Transient poll error */
     }
   }, [apiFetch]);
 
@@ -334,7 +429,7 @@ export default function Home() {
       const res = await apiFetch("/api/v1/documents");
       if (res.ok) setDocuments(await res.json());
     } catch {
-      /* API may not be running yet */
+      /* API offline */
     }
   }, [apiFetch]);
 
@@ -343,7 +438,7 @@ export default function Home() {
       const res = await apiFetch("/api/v1/research/runs");
       if (res.ok) setResearchRuns(await res.json());
     } catch {
-      /* API may not be running yet */
+      /* API offline */
     }
   }, [apiFetch]);
 
@@ -355,7 +450,7 @@ export default function Home() {
       setActiveRun(detail);
       setResearchRuns((prev) => prev.map((r) => (r.id === detail.id ? detail : r)));
     } catch {
-      /* Ignore transient poll error */
+      /* Transient poll error */
     }
   }, [apiFetch]);
 
@@ -364,7 +459,7 @@ export default function Home() {
       const res = await apiFetch("/api/v1/memory");
       if (res.ok) setMemories(await res.json());
     } catch {
-      /* API may not be running yet */
+      /* API offline */
     }
   }, [apiFetch]);
 
@@ -377,7 +472,7 @@ export default function Home() {
         setGraphEdges(data.edges || []);
       }
     } catch {
-      /* API may not be running yet */
+      /* API offline */
     }
   }, [apiFetch]);
 
@@ -386,7 +481,7 @@ export default function Home() {
       const res = await apiFetch("/api/v1/analytics");
       if (res.ok) setAnalytics(await res.json());
     } catch {
-      /* API may not be running yet */
+      /* API offline */
     }
   }, [apiFetch]);
 
@@ -395,21 +490,51 @@ export default function Home() {
       const res = await apiFetch("/api/v1/system/info");
       if (res.ok) setSystemInfo(await res.json());
     } catch {
-      /* API may not be running yet */
+      /* API offline */
+    }
+  }, [apiFetch]);
+
+  const loadProviders = useCallback(async () => {
+    try {
+      const [catRes, cfgRes] = await Promise.all([
+        apiFetch("/api/v1/providers/catalog"),
+        apiFetch("/api/v1/providers"),
+      ]);
+      if (catRes.ok) setProviderCatalog(await catRes.json());
+      if (cfgRes.ok) setProviderConfigs(await cfgRes.json());
+    } catch {
+      /* API offline */
     }
   }, [apiFetch]);
 
   const loadMe = useCallback(async () => {
     try {
+      const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") : null;
+      if (!token) {
+        setCurrentUser(null);
+        return;
+      }
       const res = await apiFetch("/api/v1/auth/me");
-      if (res.ok) setCurrentUser(await res.json());
+      if (res.ok) {
+        const user: AuthUser = await res.json();
+        setCurrentUser(user.is_authenticated ? user : null);
+      } else {
+        setCurrentUser(null);
+      }
     } catch {
-      /* API may not be running yet */
+      setCurrentUser(null);
+    } finally {
+      setAuthChecked(true);
     }
   }, [apiFetch]);
 
   useEffect(() => {
     loadMe();
+  }, [loadMe]);
+
+  useEffect(() => {
+    if (!currentUser?.is_authenticated) return;
+    loadWorkspaces();
     loadModels();
     loadConversations();
     loadAgentTasks();
@@ -419,21 +544,33 @@ export default function Home() {
     loadGraph();
     loadAnalytics();
     loadSystemInfo();
-  }, [loadMe, loadModels, loadConversations, loadAgentTasks, loadDocuments, loadResearchRuns, loadMemories, loadGraph, loadAnalytics, loadSystemInfo]);
+    loadProviders();
+  }, [
+    currentUser,
+    loadWorkspaces,
+    loadModels,
+    loadConversations,
+    loadAgentTasks,
+    loadDocuments,
+    loadResearchRuns,
+    loadMemories,
+    loadGraph,
+    loadAnalytics,
+    loadSystemInfo,
+    loadProviders,
+  ]);
+
+  useEffect(() => {
+    if (!activeTask || (activeTask.status !== "queued" && activeTask.status !== "running")) return;
+    const timer = setInterval(() => loadTaskDetail(activeTask.id), 1500);
+    return () => clearInterval(timer);
+  }, [activeTask, loadTaskDetail]);
 
   useEffect(() => {
     if (!activeRun || (activeRun.status !== "queued" && activeRun.status !== "running")) return;
     const timer = setInterval(() => loadRunDetail(activeRun.id), 1800);
     return () => clearInterval(timer);
   }, [activeRun, loadRunDetail]);
-
-  useEffect(() => {
-    if (!activeTask || (activeTask.status !== "queued" && activeTask.status !== "running")) return;
-    const timer = setInterval(() => {
-      loadTaskDetail(activeTask.id);
-    }, 1500);
-    return () => clearInterval(timer);
-  }, [activeTask, loadTaskDetail]);
 
   function newChat() {
     setView("chat");
@@ -456,17 +593,13 @@ export default function Home() {
   }
 
   async function deleteConversation(id: string) {
-    try {
-      const res = await apiFetch(`/api/v1/conversations/${id}`, { method: "DELETE" });
-      if (!res.ok) return;
-      if (conversationId === id) {
-        setConversationId(null);
-        setMessages([]);
-      }
-      await loadConversations();
-    } catch {
-      setError("Could not delete conversation.");
+    const res = await apiFetch(`/api/v1/conversations/${id}`, { method: "DELETE" });
+    if (!res.ok) return;
+    if (conversationId === id) {
+      setConversationId(null);
+      setMessages([]);
     }
+    await loadConversations();
   }
 
   async function sendMessage(e: FormEvent) {
@@ -490,10 +623,7 @@ export default function Home() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "The request failed.");
       setConversationId(data.conversation_id);
-      setMessages((prev) => [
-        ...prev,
-        { id: data.message.id, role: "assistant", content: data.message.content },
-      ]);
+      setMessages((prev) => [...prev, { id: data.message.id, role: "assistant", content: data.message.content }]);
       await loadConversations();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not reach AETHER API.");
@@ -512,11 +642,7 @@ export default function Home() {
       const res = await apiFetch("/api/v1/agents/tasks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          goal: text,
-          model: selectedModel || undefined,
-          max_iterations: maxIterations,
-        }),
+        body: JSON.stringify({ goal: text, model: selectedModel || undefined, max_iterations: maxIterations }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Could not start agent task.");
@@ -542,6 +668,7 @@ export default function Home() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Upload failed.");
       await loadDocuments();
+      await loadAnalytics();
     } catch (e) {
       setKbError(e instanceof Error ? e.message : "Could not upload document.");
     } finally {
@@ -550,11 +677,10 @@ export default function Home() {
   }
 
   async function deleteDocument(id: string) {
-    try {
-      const res = await apiFetch(`/api/v1/documents/${id}`, { method: "DELETE" });
-      if (res.ok) await loadDocuments();
-    } catch {
-      setKbError("Could not delete document.");
+    const res = await apiFetch(`/api/v1/documents/${id}`, { method: "DELETE" });
+    if (res.ok) {
+      await loadDocuments();
+      await loadAnalytics();
     }
   }
 
@@ -565,24 +691,22 @@ export default function Home() {
     setKbBusy(true);
     setKbError("");
     try {
+      const path = kbMode === "ask" ? "/api/v1/knowledge/ask" : "/api/v1/knowledge/search";
+      const body =
+        kbMode === "ask"
+          ? { question: text, top_k: 5, model: selectedModel || undefined }
+          : { query: text, top_k: 5 };
+      const res = await apiFetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Knowledge query failed.");
       if (kbMode === "ask") {
-        const res = await apiFetch("/api/v1/knowledge/ask", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: text, top_k: 5, model: selectedModel || undefined }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Knowledge query failed.");
         setKbAnswer(data);
         setKbResults(data.sources || []);
       } else {
-        const res = await apiFetch("/api/v1/knowledge/search", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: text, top_k: 5 }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Hybrid search failed.");
         setKbAnswer(null);
         setKbResults(data.results || []);
       }
@@ -603,11 +727,7 @@ export default function Home() {
       const res = await apiFetch("/api/v1/research/runs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question: text,
-          include_knowledge_base: includeKB,
-          model: selectedModel || undefined,
-        }),
+        body: JSON.stringify({ question: text, include_knowledge_base: includeKB, model: selectedModel || undefined }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Could not start research run.");
@@ -633,12 +753,65 @@ export default function Home() {
       setMemTopic("");
       setMemContent("");
       await loadMemories();
+      await loadAnalytics();
     }
   }
 
   async function removeMemoryNote(id: string) {
     const res = await apiFetch(`/api/v1/memory/${id}`, { method: "DELETE" });
-    if (res.ok) await loadMemories();
+    if (res.ok) {
+      await loadMemories();
+      await loadAnalytics();
+    }
+  }
+
+  async function saveProviderConfig(e: FormEvent) {
+    e.preventDefault();
+    setProviderBusy(true);
+    setProviderMsg("");
+    try {
+      const res = await apiFetch("/api/v1/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: newProviderId,
+          api_key: newProviderKey.trim() || undefined,
+          default_model: newProviderModel.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not save provider.");
+      setNewProviderKey("");
+      setNewProviderModel("");
+      setProviderMsg(`Saved ${data.display_name} (${data.masked_key || "no key required"}).`);
+      await loadProviders();
+    } catch (err) {
+      setProviderMsg(err instanceof Error ? err.message : "Failed to save provider.");
+    } finally {
+      setProviderBusy(false);
+    }
+  }
+
+  async function testProvider(id: string) {
+    setProviderMsg("Testing connection...");
+    const res = await apiFetch(`/api/v1/providers/${id}/test`, { method: "POST" });
+    const data = await res.json();
+    if (res.ok) {
+      setProviderMsg(
+        data.ok
+          ? `Connection OK (${data.latency_ms} ms, ${data.models?.length || 0} models found).`
+          : `Connection failed: ${data.error}`
+      );
+      await loadProviders();
+    }
+  }
+
+  async function deleteProvider(id: string) {
+    const res = await apiFetch(`/api/v1/providers/${id}`, { method: "DELETE" });
+    if (res.ok) {
+      setProviderMsg("Provider credentials removed.");
+      await loadProviders();
+    }
   }
 
   async function extractGraphFromDoc() {
@@ -676,25 +849,15 @@ export default function Home() {
       const res = await fetch(`${API}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify(body),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Authentication failed.");
       localStorage.setItem("aether_token", data.access_token);
+      if (data.refresh_token) localStorage.setItem("aether_refresh", data.refresh_token);
       setCurrentUser(data.user);
-      setAuthModalOpen(false);
       setAuthPassword("");
-      await Promise.all([
-        loadModels(),
-        loadConversations(),
-        loadAgentTasks(),
-        loadDocuments(),
-        loadResearchRuns(),
-        loadMemories(),
-        loadGraph(),
-        loadAnalytics(),
-        loadSystemInfo(),
-      ]);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Authentication failed.");
     } finally {
@@ -702,9 +865,21 @@ export default function Home() {
     }
   }
 
-  function signOut() {
+  async function signOut() {
+    try {
+      await fetch(`${API}/api/v1/auth/logout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ refresh_token: localStorage.getItem("aether_refresh") || undefined }),
+      });
+    } catch {
+      /* Clear local credentials regardless */
+    }
     localStorage.removeItem("aether_token");
+    localStorage.removeItem("aether_refresh");
     setCurrentUser(null);
+    setWorkspaces([]);
     setConversations([]);
     setMessages([]);
     setAgentTasks([]);
@@ -713,89 +888,165 @@ export default function Home() {
     setMemories([]);
     setGraphNodes([]);
     setGraphEdges([]);
-    setAuthModalOpen(true);
   }
 
   const activePlan = parsePlan(activeTask?.plan_json ?? null);
+  const runningTasksCount = agentTasks.filter((t) => t.status === "running" || t.status === "queued").length;
+  const geminiOnline = Boolean(systemInfo?.openai_configured || models.some((m) => m.id.toLowerCase().includes("gemini")));
+  const qwenOnline = models.some((m) => m.local && m.id.toLowerCase().includes("qwen"));
+  const activeWorkspace = workspaces[0];
+
+  if (!authChecked) {
+    return (
+      <main className={dark ? "shell dark" : "shell light"}>
+        <div className="auth-screen">
+          <div style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--muted)", fontSize: 13 }}>
+            <span className="spinner" /> Checking session...
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  if (!currentUser?.is_authenticated) {
+    return (
+      <main className={dark ? "shell dark" : "shell light"}>
+        <div className="auth-screen">
+          <div className="auth-card">
+            <div className="brand" style={{ padding: "0 0 14px" }}>
+              <div className="brand-mark"><BrainCircuit size={16} /></div>
+              <span>AETHER</span>
+              <span className="brand-version">0.6</span>
+            </div>
+            <p className="auth-subtitle">
+              Sign in to access your isolated AI workspace, agents, knowledge base, and analytics.
+            </p>
+            <div className="kb-tabs">
+              <button className={authMode === "login" ? "active" : ""} onClick={() => { setAuthMode("login"); setAuthError(""); }}>
+                Sign In
+              </button>
+              <button className={authMode === "register" ? "active" : ""} onClick={() => { setAuthMode("register"); setAuthError(""); }}>
+                Create Account
+              </button>
+            </div>
+            <form className="mem-form" onSubmit={submitAuth}>
+              {authMode === "register" && (
+                <input type="text" value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="Full name" required />
+              )}
+              <input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="Email address" required />
+              <input
+                type="password"
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                placeholder="Password (min 8 characters)"
+                minLength={authMode === "register" ? 8 : 1}
+                required
+              />
+              {authError && <div className="error-banner" style={{ margin: "4px 0" }}>{authError}</div>}
+              <button className="run-button" type="submit" disabled={authBusy} style={{ width: "100%", marginTop: 6 }}>
+                {authBusy ? <span className="spinner" /> : <Lock size={14} />}
+                {authMode === "register" ? "Create Account" : "Sign In"}
+              </button>
+            </form>
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className={dark ? "shell dark" : "shell light"}>
       <aside className={`sidebar ${sidebarOpen ? "" : "collapsed"}`}>
         <div className="brand">
-          <div className="brand-mark">
-            <BrainCircuit size={21} />
-          </div>
+          <div className="brand-mark"><BrainCircuit size={16} /></div>
           <span>AETHER</span>
-          <span className="brand-version">0.5</span>
+          <span className="brand-version">0.6</span>
         </div>
 
         <button className="new-chat" onClick={newChat}>
-          <Plus size={17} /> New conversation
+          <Plus size={14} /> New Chat
         </button>
 
-        <div className="nav-label">WORKSPACE</div>
-        <button className={`nav-item ${view === "chat" ? "active" : ""}`} onClick={() => setView("chat")}>
-          <Bot size={17} /> AI Chat
-        </button>
-        <button className={`nav-item ${view === "agents" ? "active" : ""}`} onClick={() => { setView("agents"); loadAgentTasks(); }}>
-          <Workflow size={17} /> Agent Studio
-        </button>
-        <button className={`nav-item ${view === "research" ? "active" : ""}`} onClick={() => { setView("research"); loadResearchRuns(); loadMemories(); }}>
-          <Search size={17} /> Research
-        </button>
-        <button className={`nav-item ${view === "knowledge" ? "active" : ""}`} onClick={() => { setView("knowledge"); loadDocuments(); }}>
-          <FileText size={17} /> Knowledge Base
-        </button>
-        <button className={`nav-item ${view === "graph" ? "active" : ""}`} onClick={() => { setView("graph"); loadGraph(); loadDocuments(); }}>
-          <Network size={17} /> Knowledge Graph
-        </button>
-        <button className={`nav-item ${view === "analytics" ? "active" : ""}`} onClick={() => { setView("analytics"); loadAnalytics(); }}>
-          <BarChart3 size={17} /> Analytics
-        </button>
+        <div className="nav-group">
+          <div className="nav-label">Platform</div>
+          <button className={`nav-item ${view === "dashboard" ? "active" : ""}`} onClick={() => { setView("dashboard"); loadAnalytics(); loadModels(); }}>
+            <LayoutDashboard size={15} /> Dashboard
+          </button>
+          <button className={`nav-item ${view === "chat" ? "active" : ""}`} onClick={() => setView("chat")}>
+            <Bot size={15} /> AI Workspace
+          </button>
+          <button className={`nav-item ${view === "agents" ? "active" : ""}`} onClick={() => { setView("agents"); loadAgentTasks(); }}>
+            <Workflow size={15} /> Agents
+          </button>
+          <button className={`nav-item ${view === "tasks" ? "active" : ""}`} onClick={() => { setView("tasks"); loadAgentTasks(); }}>
+            <ListChecks size={15} /> Tasks
+          </button>
+          <button className={`nav-item ${view === "research" ? "active" : ""}`} onClick={() => { setView("research"); loadResearchRuns(); loadMemories(); }}>
+            <Search size={15} /> Research Studio
+          </button>
+        </div>
+
+        <div className="nav-group">
+          <div className="nav-label">Intelligence</div>
+          <button className={`nav-item ${view === "knowledge" ? "active" : ""}`} onClick={() => { setView("knowledge"); loadDocuments(); }}>
+            <Database size={15} /> Knowledge Base
+          </button>
+          <button className={`nav-item ${view === "documents" ? "active" : ""}`} onClick={() => { setView("documents"); loadDocuments(); }}>
+            <FolderOpen size={15} /> Documents
+          </button>
+          <button className={`nav-item ${view === "memory" ? "active" : ""}`} onClick={() => { setView("memory"); loadMemories(); }}>
+            <Sparkles size={15} /> Memory
+          </button>
+          <button className={`nav-item ${view === "graph" ? "active" : ""}`} onClick={() => { setView("graph"); loadGraph(); loadDocuments(); }}>
+            <Network size={15} /> Knowledge Graph
+          </button>
+        </div>
+
+        <div className="nav-group">
+          <div className="nav-label">System</div>
+          <button className={`nav-item ${view === "models" ? "active" : ""}`} onClick={() => { setView("models"); loadModels(); loadSystemInfo(); loadProviders(); }}>
+            <Cpu size={15} /> Model Hub
+          </button>
+          <button className={`nav-item ${view === "automation" ? "active" : ""}`} onClick={() => setView("automation")}>
+            <Zap size={15} /> Automation Studio <span className="soon">P12</span>
+          </button>
+          <button className={`nav-item ${view === "integrations" ? "active" : ""}`} onClick={() => setView("integrations")}>
+            <Plug size={15} /> Integrations <span className="soon">P12</span>
+          </button>
+          <button className={`nav-item ${view === "analytics" ? "active" : ""}`} onClick={() => { setView("analytics"); loadAnalytics(); }}>
+            <BarChart3 size={15} /> Analytics
+          </button>
+          <button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => { setView("settings"); loadSystemInfo(); }}>
+            <Settings2 size={15} /> Settings
+          </button>
+        </div>
 
         <div className="history-head">
-          <span className="nav-label">RECENT CHATS</span>
-          <button onClick={loadConversations} aria-label="Refresh chats">
-            <Activity size={14} />
-          </button>
+          <span className="nav-label">Recent Chats</span>
+          <button onClick={loadConversations} aria-label="Refresh chats"><Activity size={13} /></button>
         </div>
         <div className="history-list">
           {conversations.map((c) => (
             <div key={c.id} className={`history-row ${conversationId === c.id && view === "chat" ? "selected" : ""}`}>
-              <button className="history-item" onClick={() => selectConversation(c.id)}>
-                {c.title}
-              </button>
-              <button
-                className="history-del"
-                onClick={() => deleteConversation(c.id)}
-                aria-label={`Delete ${c.title}`}
-              >
-                <Trash2 size={13} />
+              <button className="history-item" onClick={() => selectConversation(c.id)}>{c.title}</button>
+              <button className="history-del" onClick={() => deleteConversation(c.id)} aria-label={`Delete ${c.title}`}>
+                <Trash2 size={12} />
               </button>
             </div>
           ))}
-          {conversations.length === 0 && <p className="empty-history">Your conversations will appear here.</p>}
+          {conversations.length === 0 && <p className="empty-history">No conversations yet.</p>}
         </div>
 
         <div className="sidebar-bottom">
-          <button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => { setView("settings"); loadSystemInfo(); }}>
-            <Settings2 size={17} /> Settings
-          </button>
           <div className="profile">
-            <div className="avatar">{(currentUser?.display_name || "A")[0].toUpperCase()}</div>
+            <div className="avatar">{(currentUser.display_name || "A")[0].toUpperCase()}</div>
             <div style={{ minWidth: 0, flex: 1 }}>
-              <strong>{currentUser?.display_name || "AETHER Workspace"}</strong>
-              <small>{currentUser?.is_authenticated ? currentUser.email : "Local Apple Silicon"}</small>
+              <strong>{currentUser.display_name}</strong>
+              <small>{currentUser.email}</small>
             </div>
-            {currentUser?.is_authenticated ? (
-              <button className="icon-mini" onClick={signOut} title="Sign out" aria-label="Sign out">
-                <LogOut size={14} />
-              </button>
-            ) : (
-              <button className="icon-mini" onClick={() => setAuthModalOpen(true)} title="Sign in" aria-label="Sign in">
-                <Lock size={14} />
-              </button>
-            )}
+            <button className="icon-mini" onClick={signOut} title="Sign out" aria-label="Sign out">
+              <LogOut size={14} />
+            </button>
           </div>
         </div>
       </aside>
@@ -803,41 +1054,38 @@ export default function Home() {
       <section className="main-panel">
         <header className="topbar">
           <div className="top-left">
-            <button
-              className="icon-button mobile-menu"
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              aria-label="Toggle sidebar"
-            >
-              <Menu size={19} />
+            <button className="icon-button mobile-menu" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">
+              <Menu size={16} />
             </button>
-            <span className="crumb">Workspace</span>
+            <span className="crumb">{activeWorkspace ? activeWorkspace.name : "Workspace"}</span>
             <span className="slash">/</span>
-            <strong>
-              {view === "chat"
-                ? "AI Chat"
-                : view === "agents"
-                  ? "Agent Studio"
-                  : view === "research"
-                    ? "Research"
-                    : view === "knowledge"
-                      ? "Knowledge Base"
-                      : view === "graph"
-                        ? "Knowledge Graph"
-                        : view === "analytics"
-                          ? "Analytics"
-                          : "Settings"}
-            </strong>
+            <strong>{VIEW_LABELS[view]}</strong>
           </div>
+
           <div className="top-actions">
+            <span className="provider-chip hide-md" title="Google Gemini cloud provider status">
+              <span className={`status-dot ${geminiOnline ? "online" : "offline"}`} />
+              Gemini
+            </span>
+            <span className="provider-chip hide-md" title="Local Ollama Qwen status (local development only)">
+              <span className={`status-dot ${qwenOnline ? "online" : "warn"}`} />
+              Qwen
+            </span>
+            {runningTasksCount > 0 && (
+              <span className="provider-chip">
+                <span className="status-dot warn" />
+                {runningTasksCount} active
+              </span>
+            )}
             <div className="model-pill">
-              <span className={`status-dot ${models.length > 0 ? "online" : "offline"}`} />
+              <span className={`status-dot ${models.length > 0 || geminiOnline ? "online" : "offline"}`} />
               <select
                 className="model-select"
                 value={selectedModel}
                 onChange={(e) => setSelectedModel(e.target.value)}
-                aria-label="Select model"
+                aria-label="Select active model"
               >
-                {models.length === 0 && <option value="">Ollama offline</option>}
+                {models.length === 0 && <option value="">No models detected</option>}
                 {models.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}{m.size_gb ? ` (${m.size_gb} GB)` : ""}
@@ -846,40 +1094,115 @@ export default function Home() {
               </select>
             </div>
             <button className="icon-button" onClick={() => setDark(!dark)} aria-label="Toggle theme">
-              {dark ? <Sun size={18} /> : <Moon size={18} />}
+              {dark ? <Sun size={15} /> : <Moon size={15} />}
             </button>
           </div>
         </header>
 
-        {view === "chat" ? (
+        {view === "dashboard" && (
+          <div className="studio-area">
+            <div className="studio-header">
+              <div>
+                <div className="eyebrow">AETHER OPERATING OVERVIEW</div>
+                <h2>Dashboard</h2>
+                <p>Live workspace telemetry pulled directly from your authenticated database session.</p>
+              </div>
+              <button className="run-button" onClick={newChat}><Plus size={14} /> New Chat</button>
+            </div>
+
+            <div className="kpi-grid">
+              <div className="kpi-card">
+                <span>Conversations</span>
+                <strong>{analytics?.conversations ?? 0}</strong>
+                <small>{analytics?.messages ?? 0} total messages</small>
+              </div>
+              <div className="kpi-card">
+                <span>Agent Tasks</span>
+                <strong>{analytics?.agent_tasks_total ?? 0}</strong>
+                <small>{analytics?.agent_tasks_completed ?? 0} completed · {runningTasksCount} active</small>
+              </div>
+              <div className="kpi-card">
+                <span>Tokens Used</span>
+                <strong>{(analytics?.agent_total_tokens ?? 0).toLocaleString()}</strong>
+                <small>{analytics?.agent_avg_duration_ms ? `Avg ${(analytics.agent_avg_duration_ms / 1000).toFixed(1)}s / task` : "No completed tasks yet"}</small>
+              </div>
+              <div className="kpi-card">
+                <span>Documents & RAG</span>
+                <strong>{analytics?.documents ?? 0}</strong>
+                <small>{analytics?.document_chunks ?? 0} indexed chunks</small>
+              </div>
+              <div className="kpi-card">
+                <span>Research Runs</span>
+                <strong>{analytics?.research_runs ?? 0}</strong>
+                <small>{analytics?.claims_supported ?? 0} supported claims</small>
+              </div>
+              <div className="kpi-card">
+                <span>Knowledge Graph</span>
+                <strong>{analytics?.knowledge_entities ?? 0}</strong>
+                <small>{analytics?.knowledge_relations ?? 0} relations · {analytics?.memory_notes ?? 0} memories</small>
+              </div>
+            </div>
+
+            <div className="dash-two-col">
+              <div className="studio-card">
+                <div className="card-head">
+                  <h3>Model Availability</h3>
+                  <button className="icon-mini" onClick={() => setView("models")}>Open</button>
+                </div>
+                <div className="settings-list">
+                  <div><span>Default Active Model</span><strong>{systemInfo?.default_model || selectedModel || "none"}</strong></div>
+                  <div><span>Google Gemini (Cloud)</span><strong>{geminiOnline ? "Configured" : "Not configured"}</strong></div>
+                  <div><span>Qwen / Ollama (Local)</span><strong>{qwenOnline ? "Online (local)" : "Unavailable"}</strong></div>
+                  <div><span>Database Backend</span><strong>{systemInfo?.database_backend || "—"}</strong></div>
+                  <div><span>Auth & Rate Limiting</span><strong>{systemInfo?.auth_required ? "Mandatory" : "Optional"} · {systemInfo?.rate_limit_enabled ? "On" : "Off"}</strong></div>
+                </div>
+              </div>
+
+              <div className="studio-card">
+                <div className="card-head">
+                  <h3>Recent Agent Tasks</h3>
+                  <button className="icon-mini" onClick={() => setView("agents")}>View all</button>
+                </div>
+                {agentTasks.length === 0 ? (
+                  <p className="muted-copy">No agent tasks run yet. Launch one from Agents or Tasks.</p>
+                ) : (
+                  <div className="task-list">
+                    {agentTasks.slice(0, 4).map((t) => (
+                      <button
+                        key={t.id}
+                        className="task-item"
+                        onClick={() => { setView("agents"); loadTaskDetail(t.id); }}
+                      >
+                        <div className="task-item-top">
+                          <span className={`badge ${t.status}`}>{t.status.replace("_", " ")}</span>
+                          <span className="task-meta">{t.model}</span>
+                        </div>
+                        <div className="task-goal">{t.goal}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {view === "chat" && (
           <div className="chat-area">
             {messages.length === 0 ? (
               <div className="welcome">
-                <div className="welcome-orb">
-                  <Sparkles size={25} />
-                </div>
-                <div className="eyebrow">YOUR INTELLIGENCE WORKSPACE</div>
-                <h1>
-                  Think bigger.
-                  <br />
-                  <span>Build with AETHER.</span>
-                </h1>
-                <p>
-                  Ask anything, explore ideas, or launch autonomous multi-agent tasks in Agent Studio.
-                  <br />
-                  Running locally with persistent SQLite memory.
-                </p>
+                <div className="welcome-orb"><Sparkles size={20} /></div>
+                <div className="eyebrow">AETHER AI WORKSPACE</div>
+                <h1>Think clearly.<br /><span>Execute autonomously.</span></h1>
+                <p>Select any connected model from the top bar, ask questions, or launch multi-agent workflows.</p>
                 <div className="suggestions">
                   {[
-                    "Explain how multi-agent AI systems work",
-                    "Help me design a scalable RAG pipeline",
-                    "Create a Python FastAPI project structure",
-                    "Compare vector and hybrid search",
-                  ].map((s, i) => (
-                    <button key={s} onClick={() => setInput(s)}>
-                      <span>{["✳", "⌘", "{}", "◈"][i]}</span>
-                      {s}
-                    </button>
+                    "Design a multi-agent research workflow",
+                    "Compare Gemini 2.5 Flash and Qwen 3.5 4B",
+                    "Outline a secure FastAPI auth architecture",
+                    "Explain hybrid BM25 + FAISS retrieval",
+                  ].map((s) => (
+                    <button key={s} onClick={() => setInput(s)}>{s}</button>
                   ))}
                 </div>
               </div>
@@ -887,27 +1210,19 @@ export default function Home() {
               <div className="messages">
                 {messages.map((m) => (
                   <div key={m.id} className={`message ${m.role}`}>
-                    <div className="message-avatar">
-                      {m.role === "assistant" ? <BrainCircuit size={17} /> : "Y"}
-                    </div>
+                    <div className="message-avatar">{m.role === "assistant" ? <BrainCircuit size={14} /> : "Y"}</div>
                     <div className="message-body">
-                      <div className="message-name">{m.role === "assistant" ? "AETHER" : "You"}</div>
+                      <div className="message-name">{m.role === "assistant" ? "AETHER" : currentUser.display_name}</div>
                       <div className="message-content">{m.content}</div>
                     </div>
                   </div>
                 ))}
                 {busy && (
                   <div className="message assistant">
-                    <div className="message-avatar">
-                      <BrainCircuit size={17} />
-                    </div>
+                    <div className="message-avatar"><BrainCircuit size={14} /></div>
                     <div className="message-body">
                       <div className="message-name">AETHER</div>
-                      <div className="typing">
-                        <i />
-                        <i />
-                        <i />
-                      </div>
+                      <div className="typing"><i /><i /><i /></div>
                     </div>
                   </div>
                 )}
@@ -929,34 +1244,23 @@ export default function Home() {
                   rows={2}
                 />
                 <div className="composer-bottom">
-                  <div className="composer-hint">
-                    <Sparkles size={13} /> AI responses can make mistakes. Verify important information.
-                  </div>
-                  <button
-                    className="send-button"
-                    type="submit"
-                    disabled={!input.trim() || busy}
-                    aria-label="Send message"
-                  >
-                    {busy ? <span className="spinner" /> : <ArrowUp size={19} />}
+                  <div className="composer-hint">Model: {selectedModel || "default"} · Verify important information.</div>
+                  <button className="send-button" type="submit" disabled={!input.trim() || busy} aria-label="Send message">
+                    {busy ? <span className="spinner" /> : <ArrowUp size={15} />}
                   </button>
                 </div>
               </form>
-              <div className="composer-foot">
-                AETHER 0.5 · General AI chat · {selectedModel || "local inference"}
-              </div>
             </div>
           </div>
-        ) : view === "agents" ? (
+        )}
+
+        {(view === "agents" || view === "tasks") && (
           <div className="studio-area">
             <div className="studio-header">
               <div>
                 <div className="eyebrow">LANGGRAPH ORCHESTRATION</div>
-                <h2>Agent Studio</h2>
-                <p>
-                  Run sequential multi-agent tasks (Planner → Supervisor → Executor → Analyzer → Critic → Writer)
-                  with strict iteration budgets and persisted checkpoints.
-                </p>
+                <h2>{view === "tasks" ? "Autonomous Task Studio" : "Agents"}</h2>
+                <p>Planner → Supervisor → Executor → Analyzer → Critic → Writer with persisted checkpoints and iteration budgets.</p>
               </div>
             </div>
 
@@ -964,24 +1268,20 @@ export default function Home() {
               <textarea
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
-                placeholder="Describe a goal for the agent team (e.g., Design a local-first RAG architecture for 16 GB unified memory)..."
+                placeholder="Describe a goal for the agent team..."
                 rows={3}
               />
               <div className="studio-controls">
                 <label className="budget-label">
                   Max iterations
-                  <select
-                    value={maxIterations}
-                    onChange={(e) => setMaxIterations(Number(e.target.value))}
-                  >
+                  <select value={maxIterations} onChange={(e) => setMaxIterations(Number(e.target.value))}>
                     <option value={4}>4 (Fast)</option>
                     <option value={6}>6 (Balanced)</option>
                     <option value={8}>8 (Thorough)</option>
                   </select>
                 </label>
                 <button className="run-button" type="submit" disabled={goal.trim().length < 3 || agentBusy}>
-                  {agentBusy ? <span className="spinner" /> : <Play size={15} />}
-                  Run Task
+                  {agentBusy ? <span className="spinner" /> : <Play size={13} />} Run Task
                 </button>
               </div>
             </form>
@@ -991,24 +1291,18 @@ export default function Home() {
             <div className="studio-grid">
               <div className="studio-card">
                 <div className="card-head">
-                  <h3>Recent Tasks</h3>
-                  <button className="icon-mini" onClick={loadAgentTasks} aria-label="Refresh tasks">
-                    <Activity size={14} />
-                  </button>
+                  <h3>Task History ({agentTasks.length})</h3>
+                  <button className="icon-mini" onClick={loadAgentTasks} aria-label="Refresh tasks"><Activity size={13} /></button>
                 </div>
                 {agentTasks.length === 0 ? (
-                  <p className="muted-copy">No agent tasks yet. Submit a goal above to run the graph.</p>
+                  <p className="muted-copy">No tasks yet. Submit a goal above.</p>
                 ) : (
                   <div className="task-list">
                     {agentTasks.map((t) => (
-                      <button
-                        key={t.id}
-                        className={`task-item ${activeTask?.id === t.id ? "selected" : ""}`}
-                        onClick={() => loadTaskDetail(t.id)}
-                      >
+                      <button key={t.id} className={`task-item ${activeTask?.id === t.id ? "selected" : ""}`} onClick={() => loadTaskDetail(t.id)}>
                         <div className="task-item-top">
                           <span className={`badge ${t.status}`}>{t.status.replace("_", " ")}</span>
-                          <span className="task-meta">{t.iterations}/{t.max_iterations} iter</span>
+                          <span className="task-meta">{t.iterations}/{t.max_iterations}</span>
                         </div>
                         <div className="task-goal">{t.goal}</div>
                       </button>
@@ -1019,42 +1313,32 @@ export default function Home() {
 
               <div className="studio-card monitor-card">
                 {!activeTask ? (
-                  <div className="monitor-empty">
-                    <Workflow size={28} />
-                    <p>Select a task or launch a new run to inspect live agent checkpoints.</p>
-                  </div>
+                  <div className="monitor-empty"><Workflow size={26} /><p>Select a task to inspect execution checkpoints.</p></div>
                 ) : (
                   <>
                     <div className="monitor-head">
-                      <div>
-                        <span className={`badge ${activeTask.status}`}>
-                          {activeTask.status === "completed" && <CheckCircle2 size={12} />}
-                          {activeTask.status === "failed" && <AlertCircle size={12} />}
-                          {(activeTask.status === "running" || activeTask.status === "queued") && <Clock size={12} />}
-                          {activeTask.status.replace("_", " ")}
-                        </span>
-                        <h3>{activeTask.goal}</h3>
-                      </div>
+                      <span className={`badge ${activeTask.status}`}>
+                        {activeTask.status === "completed" && <CheckCircle2 size={11} />}
+                        {activeTask.status === "failed" && <AlertCircle size={11} />}
+                        {(activeTask.status === "running" || activeTask.status === "queued") && <Clock size={11} />}
+                        {activeTask.status.replace("_", " ")}
+                      </span>
+                      <h3>{activeTask.goal}</h3>
                       <div className="telemetry">
                         <span>Model: <strong>{activeTask.model}</strong></span>
                         <span>Tokens: <strong>{activeTask.prompt_tokens + activeTask.completion_tokens}</strong></span>
-                        {activeTask.duration_ms !== null && (
-                          <span>Duration: <strong>{(activeTask.duration_ms / 1000).toFixed(1)}s</strong></span>
-                        )}
+                        {activeTask.duration_ms !== null && <span>Duration: <strong>{(activeTask.duration_ms / 1000).toFixed(1)}s</strong></span>}
                       </div>
                     </div>
 
                     {activePlan.length > 0 && (
                       <div className="section-block">
-                        <div className="section-label">EXECUTION PLAN</div>
+                        <div className="section-label">Execution Plan</div>
                         <div className="plan-steps">
                           {activePlan.map((s) => (
                             <div key={s.step_id} className="plan-step">
                               <span className="step-num">{s.step_id}</span>
-                              <div>
-                                <strong>{s.title}</strong>
-                                <p>{s.instruction}</p>
-                              </div>
+                              <div><strong>{s.title}</strong><p>{s.instruction}</p></div>
                             </div>
                           ))}
                         </div>
@@ -1062,31 +1346,24 @@ export default function Home() {
                     )}
 
                     <div className="section-block">
-                      <div className="section-label">EXECUTION TIMELINE ({taskEvents.length} events)</div>
-                      {taskEvents.length === 0 ? (
-                        <p className="muted-copy">Waiting for first agent checkpoint...</p>
-                      ) : (
-                        <div className="timeline">
-                          {taskEvents.map((ev) => (
-                            <div key={ev.id} className="timeline-row">
-                              <span className="agent-chip">{ev.agent_name}</span>
-                              <div className="timeline-body">
-                                <span>{ev.summary}</span>
-                                {ev.duration_ms !== null && (
-                                  <small>{(ev.duration_ms / 1000).toFixed(2)}s</small>
-                                )}
-                              </div>
+                      <div className="section-label">Timeline ({taskEvents.length} events)</div>
+                      <div className="timeline">
+                        {taskEvents.map((ev) => (
+                          <div key={ev.id} className="timeline-row">
+                            <span className="agent-chip">{ev.agent_name}</span>
+                            <div className="timeline-body">
+                              <span>{ev.summary}</span>
+                              {ev.duration_ms !== null && <small>{(ev.duration_ms / 1000).toFixed(2)}s</small>}
                             </div>
-                          ))}
-                        </div>
-                      )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
 
-                    {activeTask.error && <div className="error-banner">{activeTask.error}</div>}
-
+                    {activeTask.error && <div className="error-banner" style={{ marginTop: 12 }}>{activeTask.error}</div>}
                     {activeTask.final_answer && (
                       <div className="section-block">
-                        <div className="section-label">FINAL SYNTHESIS</div>
+                        <div className="section-label">Final Output</div>
                         <div className="final-answer">{activeTask.final_answer}</div>
                       </div>
                     )}
@@ -1095,197 +1372,101 @@ export default function Home() {
               </div>
             </div>
           </div>
-        ) : view === "research" ? (
+        )}
+
+        {view === "research" && (
           <div className="studio-area">
             <div className="studio-header">
               <div>
-                <div className="eyebrow">EVIDENCE-BACKED RESEARCH · CLAIM VERIFICATION</div>
-                <h2>Research Engine</h2>
-                <p>
-                  Generates search queries, collects permitted web & Knowledge Base sources, verifies factual claims,
-                  and clearly separates verified evidence from model synthesis. Never fabricates URLs or citations.
-                </p>
+                <div className="eyebrow">EVIDENCE-BACKED RESEARCH</div>
+                <h2>Research Studio</h2>
+                <p>Query generation, permitted search, Knowledge Base evidence, and claim verification without fabricated URLs.</p>
               </div>
             </div>
-
             <form className="studio-form" onSubmit={startResearchRun}>
-              <textarea
-                value={researchQuestion}
-                onChange={(e) => setResearchQuestion(e.target.value)}
-                placeholder="Ask a research question (e.g., Compare FAISS and Qdrant for local RAG on 16 GB RAM)..."
-                rows={2}
-              />
+              <textarea value={researchQuestion} onChange={(e) => setResearchQuestion(e.target.value)} placeholder="Ask a research question..." rows={2} />
               <div className="studio-controls">
                 <label className="budget-label">
-                  <input
-                    type="checkbox"
-                    checked={includeKB}
-                    onChange={(e) => setIncludeKB(e.target.checked)}
-                  />
+                  <input type="checkbox" checked={includeKB} onChange={(e) => setIncludeKB(e.target.checked)} />
                   Include Knowledge Base documents
                 </label>
                 <button className="run-button" type="submit" disabled={researchQuestion.trim().length < 4 || researchBusy}>
-                  {researchBusy ? <span className="spinner" /> : <Search size={14} />}
-                  Start Research
+                  {researchBusy ? <span className="spinner" /> : <Search size={13} />} Start Research
                 </button>
               </div>
             </form>
-
             {researchError && <div className="error-banner">{researchError}</div>}
-
             <div className="studio-grid">
-              <div className="stack-col">
-                <div className="studio-card">
-                  <div className="card-head">
-                    <h3>Research Runs</h3>
-                    <button className="icon-mini" onClick={loadResearchRuns} aria-label="Refresh runs">
-                      <Activity size={14} />
-                    </button>
-                  </div>
-                  {researchRuns.length === 0 ? (
-                    <p className="muted-copy">No research runs yet.</p>
-                  ) : (
-                    <div className="task-list">
-                      {researchRuns.map((r) => (
-                        <button
-                          key={r.id}
-                          className={`task-item ${activeRun?.id === r.id ? "selected" : ""}`}
-                          onClick={() => loadRunDetail(r.id)}
-                        >
-                          <div className="task-item-top">
-                            <span className={`badge ${r.status}`}>{r.status.replace("_", " ")}</span>
-                            <span className="task-meta">{r.search_provider || "pending"}</span>
-                          </div>
-                          <div className="task-goal">{r.question}</div>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+              <div className="studio-card">
+                <div className="card-head">
+                  <h3>Research Runs ({researchRuns.length})</h3>
+                  <button className="icon-mini" onClick={loadResearchRuns} aria-label="Refresh runs"><Activity size={13} /></button>
                 </div>
-
-                <div className="studio-card">
-                  <div className="card-head">
-                    <h3>Project Memory ({memories.length})</h3>
-                  </div>
-                  <form className="mem-form" onSubmit={addMemoryNote}>
-                    <input
-                      type="text"
-                      value={memTopic}
-                      onChange={(e) => setMemTopic(e.target.value)}
-                      placeholder="Topic (e.g., Architecture)"
-                    />
-                    <input
-                      type="text"
-                      value={memContent}
-                      onChange={(e) => setMemContent(e.target.value)}
-                      placeholder="Remember a key decision or note..."
-                    />
-                    <button className="run-button" type="submit" disabled={memTopic.trim().length < 2 || memContent.trim().length < 3}>
-                      <Plus size={14} /> Save
-                    </button>
-                  </form>
-                  {memories.length > 0 && (
-                    <div className="task-list" style={{ marginTop: 10 }}>
-                      {memories.map((m) => (
-                        <div key={m.id} className="doc-row">
-                          <div className="doc-info">
-                            <strong>{m.topic}</strong>
-                            <small style={{ display: "block", whiteSpace: "normal", marginTop: 2 }}>{m.content}</small>
-                          </div>
-                          <button className="history-del doc-del" onClick={() => removeMemoryNote(m.id)} aria-label="Delete memory">
-                            <Trash2 size={13} />
-                          </button>
+                {researchRuns.length === 0 ? (
+                  <p className="muted-copy">No research runs yet.</p>
+                ) : (
+                  <div className="task-list">
+                    {researchRuns.map((r) => (
+                      <button key={r.id} className={`task-item ${activeRun?.id === r.id ? "selected" : ""}`} onClick={() => loadRunDetail(r.id)}>
+                        <div className="task-item-top">
+                          <span className={`badge ${r.status}`}>{r.status.replace("_", " ")}</span>
+                          <span className="task-meta">{r.search_provider || "pending"}</span>
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                        <div className="task-goal">{r.question}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-
               <div className="studio-card monitor-card">
                 {!activeRun ? (
-                  <div className="monitor-empty">
-                    <Search size={28} />
-                    <p>Start a research run or select a previous run to inspect sources, verified claims, and synthesis.</p>
-                  </div>
+                  <div className="monitor-empty"><Search size={26} /><p>Select or start a research run to inspect claims and sources.</p></div>
                 ) : (
                   <>
                     <div className="monitor-head">
-                      <div>
-                        <span className={`badge ${activeRun.status}`}>
-                          {activeRun.status.replace("_", " ")}
-                        </span>
-                        <h3>{activeRun.question}</h3>
-                      </div>
+                      <span className={`badge ${activeRun.status}`}>{activeRun.status.replace("_", " ")}</span>
+                      <h3>{activeRun.question}</h3>
                       <div className="telemetry">
                         <span>Provider: <strong>{activeRun.search_provider || "none"}</strong></span>
                         <span>Tokens: <strong>{activeRun.prompt_tokens + activeRun.completion_tokens}</strong></span>
-                        {activeRun.duration_ms !== null && (
-                          <span>Duration: <strong>{(activeRun.duration_ms / 1000).toFixed(1)}s</strong></span>
-                        )}
                       </div>
                     </div>
-
                     {parseStringArray(activeRun.queries_json).length > 0 && (
                       <div className="section-block">
-                        <div className="section-label">GENERATED QUERIES</div>
-                        <div className="query-chips">
-                          {parseStringArray(activeRun.queries_json).map((q) => (
-                            <span key={q} className="query-chip">{q}</span>
-                          ))}
-                        </div>
+                        <div className="section-label">Generated Queries</div>
+                        <div className="query-chips">{parseStringArray(activeRun.queries_json).map((q) => <span key={q} className="query-chip">{q}</span>)}</div>
                       </div>
                     )}
-
-                    {activeRun.error && <div className="error-banner" style={{ marginTop: 12 }}>{activeRun.error}</div>}
-
                     {activeRun.report && (
                       <div className="section-block">
-                        <div className="section-label">
-                          {activeRun.status === "no_sources" ? "SEARCH STATUS" : "RESEARCH REPORT"}
-                        </div>
+                        <div className="section-label">Report</div>
                         <div className="final-answer">{activeRun.report}</div>
                       </div>
                     )}
-
                     {activeRun.claims && activeRun.claims.length > 0 && (
                       <div className="section-block">
-                        <div className="section-label">CLAIM VERIFICATION ({activeRun.claims.length})</div>
+                        <div className="section-label">Claim Verification ({activeRun.claims.length})</div>
                         <div className="plan-steps">
                           {activeRun.claims.map((c) => (
                             <div key={c.id} className="plan-step">
-                              <span className={`badge ${c.verdict === "supported" ? "completed" : c.verdict === "partially_supported" ? "budget_exceeded" : "failed"}`}>
-                                {c.verdict.replace("_", " ")}
-                              </span>
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <strong>{c.claim}</strong>
-                                <p>{c.evidence_note}</p>
-                              </div>
+                              <span className={`badge ${c.verdict === "supported" ? "completed" : c.verdict === "failed" ? "failed" : "budget_exceeded"}`}>{c.verdict.replace("_", " ")}</span>
+                              <div style={{ minWidth: 0, flex: 1 }}><strong>{c.claim}</strong><p>{c.evidence_note}</p></div>
                             </div>
                           ))}
                         </div>
                       </div>
                     )}
-
                     {activeRun.sources && activeRun.sources.length > 0 && (
                       <div className="section-block">
-                        <div className="section-label">COLLECTED SOURCES ({activeRun.sources.length})</div>
+                        <div className="section-label">Sources ({activeRun.sources.length})</div>
                         <div className="plan-steps">
                           {activeRun.sources.map((s) => (
                             <div key={s.id} className="plan-step">
                               <span className="step-num">{s.citation_label}</span>
                               <div style={{ minWidth: 0, flex: 1 }}>
-                                <strong>
-                                  {s.url ? (
-                                    <a className="source-link" href={s.url} target="_blank" rel="noreferrer">
-                                      {s.title} <ExternalLink size={11} />
-                                    </a>
-                                  ) : (
-                                    s.title
-                                  )}
-                                </strong>
+                                <strong>{s.url ? <a className="source-link" href={s.url} target="_blank" rel="noreferrer">{s.title} <ExternalLink size={11} /></a> : s.title}</strong>
                                 <small className="score-meta">{s.source_type}</small>
-                                <p style={{ marginTop: 4 }}>{s.snippet}</p>
+                                <p>{s.snippet}</p>
                               </div>
                             </div>
                           ))}
@@ -1297,120 +1478,70 @@ export default function Home() {
               </div>
             </div>
           </div>
-        ) : view === "knowledge" ? (
+        )}
+
+        {(view === "knowledge" || view === "documents") && (
           <div className="studio-area">
             <div className="studio-header">
               <div>
-                <div className="eyebrow">HYBRID RAG ENGINE · FAISS + BM25</div>
-                <h2>Knowledge Base</h2>
-                <p>
-                  Upload PDF, TXT, Markdown, DOCX, or CSV documents. Chunks are embedded locally with{" "}
-                  <code>nomic-embed-text</code> and retrieved via semantic + keyword hybrid search with citations.
-                </p>
+                <div className="eyebrow">HYBRID RAG · FAISS + BM25 + RRF</div>
+                <h2>{view === "documents" ? "Documents" : "Knowledge Base"}</h2>
+                <p>Upload PDF, TXT, Markdown, DOCX, or CSV files and query them with grounded inline citations.</p>
               </div>
             </div>
-
             <div className="studio-grid">
               <div className="studio-card">
                 <div className="card-head">
-                  <h3>Documents ({documents.length})</h3>
-                  <button className="icon-mini" onClick={loadDocuments} aria-label="Refresh documents">
-                    <Activity size={14} />
-                  </button>
+                  <h3>Indexed Files ({documents.length})</h3>
+                  <button className="icon-mini" onClick={loadDocuments} aria-label="Refresh documents"><Activity size={13} /></button>
                 </div>
-
                 <label className="upload-drop">
-                  <Upload size={18} />
-                  <span>{uploading ? "Indexing document..." : "Upload PDF, TXT, MD, DOCX, CSV"}</span>
-                  <input
-                    type="file"
-                    accept=".pdf,.txt,.md,.docx,.csv"
-                    disabled={uploading}
-                    onChange={(e) => {
-                      handleUpload(e.target.files?.[0] ?? null);
-                      e.target.value = "";
-                    }}
-                  />
+                  <Upload size={16} />
+                  <span>{uploading ? "Indexing..." : "Upload PDF, TXT, MD, DOCX, CSV"}</span>
+                  <input type="file" accept=".pdf,.txt,.md,.docx,.csv" disabled={uploading} onChange={(e) => { handleUpload(e.target.files?.[0] ?? null); e.target.value = ""; }} />
                 </label>
-
-                {documents.length === 0 ? (
-                  <p className="muted-copy" style={{ marginTop: 12 }}>
-                    No documents indexed yet.
-                  </p>
-                ) : (
-                  <div className="task-list" style={{ marginTop: 12 }}>
-                    {documents.map((d) => (
-                      <div key={d.id} className="doc-row">
-                        <div className="doc-info">
-                          <strong>{d.filename}</strong>
-                          <small>
-                            {d.file_type.toUpperCase()} · {(d.size_bytes / 1024).toFixed(1)} KB · {d.chunk_count} chunks
-                          </small>
-                        </div>
-                        <button
-                          className="history-del doc-del"
-                          onClick={() => deleteDocument(d.id)}
-                          aria-label={`Delete ${d.filename}`}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                <div className="task-list" style={{ marginTop: 12 }}>
+                  {documents.map((d) => (
+                    <div key={d.id} className="doc-row">
+                      <div className="doc-info">
+                        <strong>{d.filename}</strong>
+                        <small>{d.file_type.toUpperCase()} · {(d.size_bytes / 1024).toFixed(1)} KB · {d.chunk_count} chunks</small>
                       </div>
-                    ))}
-                  </div>
-                )}
+                      <button className="history-del doc-del" onClick={() => deleteDocument(d.id)} aria-label={`Delete ${d.filename}`}><Trash2 size={12} /></button>
+                    </div>
+                  ))}
+                  {documents.length === 0 && <p className="muted-copy">No documents uploaded yet.</p>}
+                </div>
               </div>
-
               <div className="studio-card">
                 <div className="kb-tabs">
-                  <button className={kbMode === "ask" ? "active" : ""} onClick={() => setKbMode("ask")}>
-                    Ask with Citations
-                  </button>
-                  <button className={kbMode === "search" ? "active" : ""} onClick={() => setKbMode("search")}>
-                    Hybrid Search
-                  </button>
+                  <button className={kbMode === "ask" ? "active" : ""} onClick={() => setKbMode("ask")}>Ask with Citations</button>
+                  <button className={kbMode === "search" ? "active" : ""} onClick={() => setKbMode("search")}>Hybrid Search</button>
                 </div>
-
                 <form className="kb-form" onSubmit={runKnowledgeQuery}>
-                  <input
-                    type="text"
-                    value={kbQuery}
-                    onChange={(e) => setKbQuery(e.target.value)}
-                    placeholder={
-                      kbMode === "ask"
-                        ? "Ask a question grounded in your uploaded documents..."
-                        : "Search passages across your Knowledge Base..."
-                    }
-                  />
+                  <input type="text" value={kbQuery} onChange={(e) => setKbQuery(e.target.value)} placeholder="Ask or search your documents..." />
                   <button className="run-button" type="submit" disabled={kbQuery.trim().length < 2 || kbBusy}>
-                    {kbBusy ? <span className="spinner" /> : <Search size={14} />}
-                    {kbMode === "ask" ? "Ask" : "Search"}
+                    {kbBusy ? <span className="spinner" /> : <Search size={13} />} {kbMode === "ask" ? "Ask" : "Search"}
                   </button>
                 </form>
-
                 {kbError && <div className="error-banner" style={{ marginTop: 12 }}>{kbError}</div>}
-
                 {kbAnswer && (
                   <div className="section-block">
-                    <div className="section-label">
-                      {kbAnswer.grounded ? "GROUNDED ANSWER" : "NO EVIDENCE FOUND"} · {kbAnswer.model}
-                    </div>
+                    <div className="section-label">{kbAnswer.grounded ? "Grounded Answer" : "No Evidence"} · {kbAnswer.model}</div>
                     <div className="final-answer">{kbAnswer.answer}</div>
                   </div>
                 )}
-
                 {kbResults.length > 0 && (
                   <div className="section-block">
-                    <div className="section-label">RETRIEVED SOURCES ({kbResults.length})</div>
+                    <div className="section-label">Retrieved Sources ({kbResults.length})</div>
                     <div className="plan-steps">
                       {kbResults.map((s, i) => (
                         <div key={s.chunk_id} className="plan-step">
                           <span className="step-num">{i + 1}</span>
                           <div style={{ minWidth: 0, flex: 1 }}>
                             <strong>{s.citation}</strong>
-                            <small className="score-meta">
-                              Semantic {s.semantic_score.toFixed(3)} · BM25 {s.keyword_score.toFixed(3)} · RRF {s.score.toFixed(4)}
-                            </small>
-                            <p style={{ marginTop: 5 }}>{s.content}</p>
+                            <small className="score-meta">Semantic {s.semantic_score.toFixed(3)} · BM25 {s.keyword_score.toFixed(3)} · RRF {s.score.toFixed(4)}</small>
+                            <p>{s.content}</p>
                           </div>
                         </div>
                       ))}
@@ -1420,62 +1551,99 @@ export default function Home() {
               </div>
             </div>
           </div>
-        ) : view === "graph" ? (
+        )}
+
+        {view === "memory" && (
+          <div className="studio-area">
+            <div className="studio-header">
+              <div>
+                <div className="eyebrow">PERSISTENT CONTEXT</div>
+                <h2>Memory</h2>
+                <p>User-isolated notes and project context stored in your database.</p>
+              </div>
+            </div>
+            <div className="studio-grid">
+              <div className="studio-card">
+                <div className="card-head"><h3>Add Memory</h3></div>
+                <form className="mem-form" onSubmit={addMemoryNote}>
+                  <input type="text" value={memTopic} onChange={(e) => setMemTopic(e.target.value)} placeholder="Topic (e.g. Architecture)" />
+                  <input type="text" value={memContent} onChange={(e) => setMemContent(e.target.value)} placeholder="Key fact or preference to remember..." />
+                  <button className="run-button" type="submit" disabled={memTopic.trim().length < 2 || memContent.trim().length < 3}>
+                    <Plus size={13} /> Save Memory
+                  </button>
+                </form>
+              </div>
+              <div className="studio-card">
+                <div className="card-head"><h3>Stored Notes ({memories.length})</h3></div>
+                {memories.length === 0 ? (
+                  <p className="muted-copy">No memory notes saved yet.</p>
+                ) : (
+                  <div className="task-list">
+                    {memories.map((m) => (
+                      <div key={m.id} className="doc-row">
+                        <div className="doc-info">
+                          <strong>{m.topic}</strong>
+                          <small style={{ display: "block", whiteSpace: "normal", marginTop: 2 }}>{m.content}</small>
+                        </div>
+                        <button className="history-del doc-del" onClick={() => removeMemoryNote(m.id)} aria-label="Delete memory"><Trash2 size={12} /></button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {view === "graph" && (
           <div className="studio-area">
             <div className="studio-header">
               <div>
                 <div className="eyebrow">ENTITY & RELATIONSHIP EXPLORER</div>
                 <h2>Knowledge Graph</h2>
-                <p>Extract deduplicated entities and relationships from any indexed document, stored relationally in SQLite/PostgreSQL.</p>
+                <p>Real entities and relationships extracted from your indexed documents.</p>
               </div>
             </div>
-
             <div className="studio-form">
               <div className="studio-controls" style={{ borderTop: 0, paddingTop: 0 }}>
                 <label className="budget-label" style={{ flex: 1 }}>
                   Source document
                   <select value={graphDocId} onChange={(e) => setGraphDocId(e.target.value)} style={{ minWidth: 200 }}>
-                    <option value="">Select an indexed document...</option>
-                    {documents.map((d) => (
-                      <option key={d.id} value={d.id}>{d.filename}</option>
-                    ))}
+                    <option value="">Select a document...</option>
+                    {documents.map((d) => <option key={d.id} value={d.id}>{d.filename}</option>)}
                   </select>
                 </label>
                 <button className="run-button" onClick={extractGraphFromDoc} disabled={!graphDocId || graphBusy}>
-                  {graphBusy ? <span className="spinner" /> : <Network size={14} />}
-                  Extract Graph
+                  {graphBusy ? <span className="spinner" /> : <Network size={13} />} Extract Graph
                 </button>
               </div>
-              {graphMsg && <p className="muted-copy" style={{ marginTop: 10 }}>{graphMsg}</p>}
+              {graphMsg && <p className="muted-copy" style={{ marginTop: 8 }}>{graphMsg}</p>}
             </div>
-
             <div className="studio-card">
               <div className="card-head">
-                <h3>Extracted Entities ({graphNodes.length}) & Relations ({graphEdges.length})</h3>
-                <button className="icon-mini" onClick={loadGraph} aria-label="Refresh graph"><Activity size={14} /></button>
+                <h3>Entities ({graphNodes.length}) & Relations ({graphEdges.length})</h3>
+                <button className="icon-mini" onClick={loadGraph} aria-label="Refresh graph"><Activity size={13} /></button>
               </div>
               {graphNodes.length === 0 ? (
-                <p className="muted-copy">No graph entities yet. Select a document above and click Extract Graph.</p>
+                <p className="muted-copy">No graph data extracted yet.</p>
               ) : (
                 <>
                   <div className="graph-wrap">
-                    <svg viewBox="0 0 680 300" className="graph-svg" role="img" aria-label="Knowledge graph visualization">
+                    <svg viewBox="0 0 680 300" className="graph-svg" role="img" aria-label="Knowledge graph">
                       {graphEdges.map((edge) => {
                         const sIdx = graphNodes.findIndex((n) => n.id === edge.source_entity_id);
                         const tIdx = graphNodes.findIndex((n) => n.id === edge.target_entity_id);
                         if (sIdx < 0 || tIdx < 0) return null;
-                        const sAngle = (2 * Math.PI * sIdx) / Math.max(graphNodes.length, 1);
-                        const tAngle = (2 * Math.PI * tIdx) / Math.max(graphNodes.length, 1);
-                        const sx = 340 + 210 * Math.cos(sAngle);
-                        const sy = 150 + 108 * Math.sin(sAngle);
-                        const tx = 340 + 210 * Math.cos(tAngle);
-                        const ty = 150 + 108 * Math.sin(tAngle);
+                        const sA = (2 * Math.PI * sIdx) / Math.max(graphNodes.length, 1);
+                        const tA = (2 * Math.PI * tIdx) / Math.max(graphNodes.length, 1);
+                        const sx = 340 + 210 * Math.cos(sA);
+                        const sy = 150 + 108 * Math.sin(sA);
+                        const tx = 340 + 210 * Math.cos(tA);
+                        const ty = 150 + 108 * Math.sin(tA);
                         return (
                           <g key={edge.id}>
-                            <line x1={sx} y1={sy} x2={tx} y2={ty} stroke="#7664e588" strokeWidth="1.5" />
-                            <text x={(sx + tx) / 2} y={(sy + ty) / 2 - 4} textAnchor="middle" fill="var(--muted)" fontSize="9">
-                              {edge.relation}
-                            </text>
+                            <line x1={sx} y1={sy} x2={tx} y2={ty} stroke="var(--border-strong)" strokeWidth="1.5" />
+                            <text x={(sx + tx) / 2} y={(sy + ty) / 2 - 4} textAnchor="middle" fill="var(--muted)" fontSize="9">{edge.relation}</text>
                           </g>
                         );
                       })}
@@ -1485,53 +1653,174 @@ export default function Home() {
                         const cy = 150 + 108 * Math.sin(angle);
                         return (
                           <g key={node.id}>
-                            <circle cx={cx} cy={cy} r="22" fill="var(--panel2)" stroke="var(--accent)" strokeWidth="2" />
-                            <text x={cx} y={cy + 3} textAnchor="middle" fill="var(--text)" fontSize="9" fontWeight="600">
-                              {node.name.slice(0, 12)}
-                            </text>
+                            <circle cx={cx} cy={cy} r="22" fill="var(--surface-2)" stroke="var(--text)" strokeWidth="1.5" />
+                            <text x={cx} y={cy + 3} textAnchor="middle" fill="var(--text)" fontSize="9" fontWeight="600">{node.name.slice(0, 12)}</text>
                           </g>
                         );
                       })}
                     </svg>
                   </div>
-                  <div className="query-chips" style={{ marginTop: 14 }}>
-                    {graphNodes.map((n) => (
-                      <span key={n.id} className="query-chip"><strong>{n.name}</strong> · {n.entity_type}</span>
-                    ))}
+                  <div className="query-chips" style={{ marginTop: 12 }}>
+                    {graphNodes.map((n) => <span key={n.id} className="query-chip"><strong>{n.name}</strong> · {n.entity_type}</span>)}
                   </div>
                 </>
               )}
             </div>
           </div>
-        ) : view === "analytics" ? (
+        )}
+
+        {view === "models" && (
+          <div className="studio-area">
+            <div className="studio-header">
+              <div>
+                <div className="eyebrow">MULTI-LLM GATEWAY · ENCRYPTED KEY VAULT</div>
+                <h2>Model Hub</h2>
+                <p>Configure 10+ AI providers with server-side Fernet encryption. Raw API keys are never returned to the browser.</p>
+              </div>
+            </div>
+            <div className="kpi-grid">
+              <div className="kpi-card">
+                <span>Google Gemini</span>
+                <strong>{geminiOnline ? "Online" : "Offline"}</strong>
+                <small>Cloud default (OpenAI-compatible)</small>
+              </div>
+              <div className="kpi-card">
+                <span>Ollama (Qwen Local)</span>
+                <strong>{qwenOnline ? "Online" : "Unavailable"}</strong>
+                <small>Local Apple Silicon only</small>
+              </div>
+              <div className="kpi-card">
+                <span>Connected Providers</span>
+                <strong>{providerConfigs.length}</strong>
+                <small>{providerCatalog.length} supported adapters</small>
+              </div>
+            </div>
+
+            <div className="studio-grid" style={{ marginTop: 16 }}>
+              <div className="studio-card">
+                <div className="card-head"><h3>Add Provider (BYOK)</h3></div>
+                <form className="mem-form" onSubmit={saveProviderConfig}>
+                  <select
+                    value={newProviderId}
+                    onChange={(e) => setNewProviderId(e.target.value)}
+                    style={{ background: "var(--surface-2)", border: "1px solid var(--border)", borderRadius: 8, padding: "9px 11px", color: "var(--text)", fontSize: 12.5 }}
+                  >
+                    {providerCatalog.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                    {providerCatalog.length === 0 && <option value="gemini">Google Gemini</option>}
+                  </select>
+                  <input
+                    type="password"
+                    value={newProviderKey}
+                    onChange={(e) => setNewProviderKey(e.target.value)}
+                    placeholder="API Key (stored encrypted at rest)"
+                  />
+                  <input
+                    type="text"
+                    value={newProviderModel}
+                    onChange={(e) => setNewProviderModel(e.target.value)}
+                    placeholder="Default model (optional)"
+                  />
+                  <button className="run-button" type="submit" disabled={providerBusy}>
+                    {providerBusy ? <span className="spinner" /> : <Plus size={13} />} Save Provider
+                  </button>
+                </form>
+                {providerMsg && <p className="muted-copy" style={{ marginTop: 10 }}>{providerMsg}</p>}
+              </div>
+
+              <div className="studio-card">
+                <div className="card-head"><h3>Your Saved Providers ({providerConfigs.length})</h3></div>
+                {providerConfigs.length === 0 ? (
+                  <p className="muted-copy">No personal provider keys saved yet. Add one on the left.</p>
+                ) : (
+                  <div className="task-list">
+                    {providerConfigs.map((cfg) => (
+                      <div key={cfg.id} className="doc-row">
+                        <div className="doc-info">
+                          <strong>{cfg.display_name} · {cfg.default_model}</strong>
+                          <small>
+                            {cfg.masked_key || "no key"} · {cfg.last_status || "untested"}
+                            {cfg.last_latency_ms !== null ? ` · ${cfg.last_latency_ms}ms` : ""}
+                          </small>
+                        </div>
+                        <button className="icon-mini" onClick={() => testProvider(cfg.id)} title="Test connection">
+                          <Zap size={13} />
+                        </button>
+                        <button className="history-del doc-del" onClick={() => deleteProvider(cfg.id)} aria-label="Remove provider">
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="section-block">
+                  <div className="section-label">Gateway-Detected Runtime Models ({models.length})</div>
+                  <div className="settings-list">
+                    {models.map((m) => (
+                      <div key={m.id}>
+                        <span>{m.name} ({m.provider})</span>
+                        <strong>{m.local ? "local" : "cloud"}{m.size_gb ? ` · ${m.size_gb} GB` : ""}</strong>
+                      </div>
+                    ))}
+                    {models.length === 0 && <p className="muted-copy">No active gateway models detected.</p>}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {(view === "automation" || view === "integrations") && (
+          <div className="studio-area">
+            <div className="studio-header">
+              <div>
+                <div className="eyebrow">ROADMAP · PHASE 12</div>
+                <h2>{VIEW_LABELS[view]}</h2>
+                <p>
+                  {view === "automation"
+                    ? "Visual workflow builder, triggers, conditions, approval gates, and scheduled jobs will be added in Phase 12."
+                    : "Configurable tool registry, webhooks, search providers, and developer API playground will be added in Phase 12."}
+                </p>
+              </div>
+            </div>
+            <div className="studio-card">
+              <div className="monitor-empty">
+                {view === "automation" ? <Zap size={26} /> : <Plug size={26} />}
+                <p>Scheduled for Phase 12 — no simulated or fake activity shown.</p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {view === "analytics" && (
           <div className="studio-area">
             <div className="studio-header">
               <div>
                 <div className="eyebrow">REAL-TIME OBSERVABILITY</div>
                 <h2>Analytics</h2>
-                <p>Live counts and execution telemetry directly from your SQLite/PostgreSQL database. No synthetic metrics.</p>
+                <p>Live SQL aggregates scoped strictly to your authenticated account.</p>
               </div>
             </div>
-            {!analytics ? (
-              <p className="muted-copy">Loading analytics...</p>
-            ) : (
-              <div className="kpi-grid">
-                <div className="kpi-card"><span>Conversations</span><strong>{analytics.conversations}</strong><small>{analytics.messages} messages</small></div>
-                <div className="kpi-card"><span>Agent Tasks</span><strong>{analytics.agent_tasks_total}</strong><small>{analytics.agent_tasks_completed} completed · {analytics.agent_tasks_failed} failed</small></div>
-                <div className="kpi-card"><span>Agent Tokens</span><strong>{analytics.agent_total_tokens.toLocaleString()}</strong><small>{analytics.agent_avg_duration_ms ? `Avg ${(analytics.agent_avg_duration_ms / 1000).toFixed(1)}s` : "No completed runs"}</small></div>
-                <div className="kpi-card"><span>Knowledge Base</span><strong>{analytics.documents}</strong><small>{analytics.document_chunks} indexed chunks</small></div>
-                <div className="kpi-card"><span>Research Runs</span><strong>{analytics.research_runs}</strong><small>{analytics.claims_supported} supported · {analytics.claims_partially_supported} partial</small></div>
-                <div className="kpi-card"><span>Knowledge Graph</span><strong>{analytics.knowledge_entities}</strong><small>{analytics.knowledge_relations} relations · {analytics.memory_notes} notes</small></div>
-              </div>
-            )}
+            <div className="kpi-grid">
+              <div className="kpi-card"><span>Conversations</span><strong>{analytics?.conversations ?? 0}</strong><small>{analytics?.messages ?? 0} messages</small></div>
+              <div className="kpi-card"><span>Agent Tasks</span><strong>{analytics?.agent_tasks_total ?? 0}</strong><small>{analytics?.agent_tasks_completed ?? 0} ok · {analytics?.agent_tasks_failed ?? 0} failed</small></div>
+              <div className="kpi-card"><span>Agent Tokens</span><strong>{(analytics?.agent_total_tokens ?? 0).toLocaleString()}</strong><small>{analytics?.agent_avg_duration_ms ? `Avg ${(analytics.agent_avg_duration_ms / 1000).toFixed(1)}s` : "—"}</small></div>
+              <div className="kpi-card"><span>Documents</span><strong>{analytics?.documents ?? 0}</strong><small>{analytics?.document_chunks ?? 0} chunks</small></div>
+              <div className="kpi-card"><span>Research Claims</span><strong>{(analytics?.claims_supported ?? 0) + (analytics?.claims_partially_supported ?? 0) + (analytics?.claims_unverified ?? 0)}</strong><small>{analytics?.claims_supported ?? 0} supported · {analytics?.claims_partially_supported ?? 0} partial</small></div>
+              <div className="kpi-card"><span>Graph & Memory</span><strong>{analytics?.knowledge_entities ?? 0}</strong><small>{analytics?.knowledge_relations ?? 0} relations · {analytics?.memory_notes ?? 0} notes</small></div>
+            </div>
           </div>
-        ) : (
+        )}
+
+        {view === "settings" && (
           <div className="studio-area">
             <div className="studio-header">
               <div>
                 <div className="eyebrow">RUNTIME CONFIGURATION</div>
                 <h2>Settings</h2>
-                <p>Read-only server configuration. API keys and secrets remain strictly server-side in <code>apps/api/.env</code>.</p>
+                <p>Read-only runtime status. API keys and secrets remain strictly server-side.</p>
               </div>
             </div>
             {!systemInfo ? (
@@ -1541,15 +1830,14 @@ export default function Home() {
                 <div className="settings-list">
                   <div><span>Version</span><strong>{systemInfo.version} ({systemInfo.env})</strong></div>
                   <div><span>Database Backend</span><strong>{systemInfo.database_backend}</strong></div>
-                  <div><span>Ollama URL</span><strong>{systemInfo.ollama_base_url}</strong></div>
-                  <div><span>Default Chat Model</span><strong>{systemInfo.default_model}</strong></div>
+                  <div><span>Default Model</span><strong>{systemInfo.default_model}</strong></div>
                   <div><span>Embedding Model</span><strong>{systemInfo.embedding_model}</strong></div>
                   <div><span>Context Limit</span><strong>{systemInfo.num_ctx} tokens</strong></div>
                   <div><span>Upload Limit</span><strong>{systemInfo.max_upload_mb} MB</strong></div>
-                  <div><span>Agent Iteration Budget</span><strong>{systemInfo.default_max_agent_iterations} steps ({systemInfo.agent_max_execution_seconds}s max)</strong></div>
+                  <div><span>Agent Iteration Budget</span><strong>{systemInfo.default_max_agent_iterations} ({systemInfo.agent_max_execution_seconds}s max)</strong></div>
                   <div><span>Hosted OpenAI-Compatible Provider</span><strong>{systemInfo.openai_configured ? "Configured" : "Not configured"}</strong></div>
                   <div><span>Tavily Web Search</span><strong>{systemInfo.tavily_configured ? "Configured" : "Fallback (DuckDuckGo HTML)"}</strong></div>
-                  <div><span>Authentication</span><strong>{systemInfo.auth_required ? "Required (JWT)" : "Optional (Local Dev)"}</strong></div>
+                  <div><span>Authentication</span><strong>{systemInfo.auth_required ? "Required (JWT + Refresh)" : "Local Dev Mode"}</strong></div>
                   <div><span>API Rate Limiting</span><strong>{systemInfo.rate_limit_enabled ? "Enabled" : "Disabled"}</strong></div>
                 </div>
               </div>
@@ -1557,59 +1845,6 @@ export default function Home() {
           </div>
         )}
       </section>
-
-      {authModalOpen && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Sign in to AETHER">
-          <div className="modal-card">
-            <div className="kb-tabs">
-              <button className={authMode === "login" ? "active" : ""} onClick={() => { setAuthMode("login"); setAuthError(""); }}>
-                Sign In
-              </button>
-              <button className={authMode === "register" ? "active" : ""} onClick={() => { setAuthMode("register"); setAuthError(""); }}>
-                Create Account
-              </button>
-            </div>
-            <form className="mem-form" onSubmit={submitAuth}>
-              {authMode === "register" && (
-                <input
-                  type="text"
-                  value={authName}
-                  onChange={(e) => setAuthName(e.target.value)}
-                  placeholder="Display name"
-                  required
-                />
-              )}
-              <input
-                type="email"
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                placeholder="Email address"
-                required
-              />
-              <input
-                type="password"
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                placeholder="Password (min 8 chars)"
-                minLength={authMode === "register" ? 8 : 1}
-                required
-              />
-              {authError && <div className="error-banner" style={{ margin: "4px 0" }}>{authError}</div>}
-              <div className="studio-controls" style={{ borderTop: 0, paddingTop: 6 }}>
-                {!systemInfo?.auth_required && (
-                  <button type="button" className="icon-mini" onClick={() => setAuthModalOpen(false)}>
-                    Continue local
-                  </button>
-                )}
-                <button className="run-button" type="submit" disabled={authBusy} style={{ marginLeft: "auto" }}>
-                  {authBusy ? <span className="spinner" /> : <Lock size={14} />}
-                  {authMode === "register" ? "Create Account" : "Sign In"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </main>
   );
 }

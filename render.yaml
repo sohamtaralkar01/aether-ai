@@ -22,6 +22,8 @@ services:
         value: "true"
       - key: AETHER_JWT_SECRET
         generateValue: true
+      - key: AETHER_ENCRYPTION_KEY
+        generateValue: true
       - key: AETHER_RATE_LIMIT_ENABLED
         value: "true"
       - key: AETHER_RATE_LIMIT_LLM_PER_MINUTE

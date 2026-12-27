@@ -118,7 +118,7 @@ def test_init_db_migration_does_not_execute_redundant_alter():
     sync_conn.dialect.name = "postgresql"
     fake_inspector = MagicMock()
     fake_inspector.get_table_names.return_value = ["conversations", "users"]
-    fake_inspector.get_columns.return_value = [{"name": "id"}, {"name": "user_id"}]
+    fake_inspector.get_columns.return_value = [{"name": "id"}, {"name": "user_id"}, {"name": "is_active"}]
 
     with patch("app.database.inspect", return_value=fake_inspector):
         _ensure_user_id_columns(sync_conn)
