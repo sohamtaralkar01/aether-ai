@@ -6,19 +6,6 @@ import { Hand, Mic, MicOff, Radio, Send, Square } from "lucide-react";
 export type VoiceState = "idle" | "listening" | "thinking" | "speaking";
 export type VoiceMode = "push_to_talk" | "hands_free";
 
-type VoiceProviderInfo = {
-  id: string;
-  name: string;
-  model: string;
-  ws_path?: string;
-  kind: string;
-  configured: boolean;
-  supported?: boolean;
-  status?: string;
-  latency_tier: string;
-  note?: string;
-};
-
 type VoiceConfig = {
   provider: string;
   model: string;
@@ -78,8 +65,6 @@ export default function VoicePanel({
   apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
 }) {
   const [config, setConfig] = useState<VoiceConfig | null>(null);
-  const [providers, setProviders] = useState<VoiceProviderInfo[]>([]);
-  const [selectedProvider, setSelectedProvider] = useState("gemini_live");
   const [connected, setConnected] = useState(false);
   const [voiceMode, setVoiceMode] = useState<VoiceMode>("push_to_talk");
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
@@ -233,13 +218,6 @@ export default function VoicePanel({
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         setConfig(data);
-        if (data?.provider) setSelectedProvider(data.provider);
-      })
-      .catch(() => {});
-    apiFetch("/api/v1/voice/providers")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.providers) setProviders(data.providers);
       })
       .catch(() => {});
   }, [apiFetch]);
@@ -336,17 +314,7 @@ export default function VoicePanel({
     setError("");
     const wsBase = apiBase.replace(/^http/, "ws");
     const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") || "" : "";
-    const providerInfo = providers.find((p) => p.id === selectedProvider);
-    const wsPath =
-      providerInfo?.ws_path ||
-      (selectedProvider === "openai_realtime"
-        ? "/api/v1/voice/openai/live"
-        : selectedProvider === "sarvam"
-          ? "/api/v1/voice/sarvam/live"
-          : selectedProvider === "local_whisper"
-            ? "/api/v1/voice/local/live"
-            : "/api/v1/voice/live");
-    const ws = new WebSocket(`${wsBase}${wsPath}?token=${encodeURIComponent(token)}`);
+    const ws = new WebSocket(`${wsBase}/api/v1/voice/live?token=${encodeURIComponent(token)}`);
     wsRef.current = ws;
 
     return new Promise((resolve) => {
@@ -399,7 +367,7 @@ export default function VoicePanel({
         setAudioLevel(0);
       };
     });
-  }, [apiBase, playPcm24k, providers, selectedProvider, speakBrief, stopPlayback]);
+  }, [apiBase, playPcm24k, speakBrief, stopPlayback]);
 
   async function startMic(handsFree: boolean) {
     if (startingMicRef.current || micActiveRef.current) return;
@@ -606,8 +574,8 @@ export default function VoicePanel({
             <span>Voice Provider</span>
             <select
               value="gemini_live"
-              onChange={() => {}}
-              aria-label="Select voice provider"
+              disabled
+              aria-label="Active voice provider"
               style={{ maxWidth: 220 }}
             >
               <option value="gemini_live">Gemini Live</option>
