@@ -81,3 +81,47 @@ def test_production_cors_rejects_wildcard(monkeypatch):
     monkeypatch.setattr(settings, "env", "production")
     monkeypatch.setattr(settings, "cors_origins", "*, https://aether.vercel.app/")
     assert settings.allowed_origins == ["https://aether.vercel.app"]
+
+
+def test_registration_duplicate_login_and_me(monkeypatch):
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "jwt_secret", "test-secret-for-unit-tests")
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/v1/auth/register",
+            json={"email": "NewUser@Example.com", "password": "strongpassword1", "display_name": "New User"},
+        )
+        assert res.status_code == 201
+        data = res.json()
+        assert data["user"]["email"] == "newuser@example.com"
+        assert data["token_type"] == "bearer"
+        token = data["access_token"]
+
+        dup = client.post(
+            "/api/v1/auth/register",
+            json={"email": "newuser@example.com", "password": "strongpassword1", "display_name": "Dup"},
+        )
+        assert dup.status_code == 409
+
+        me = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert me.status_code == 200
+        assert me.json()["email"] == "newuser@example.com"
+        assert me.json()["is_authenticated"] is True
+
+
+def test_init_db_migration_does_not_execute_redundant_alter():
+    from unittest.mock import MagicMock
+    from app.database import _ensure_user_id_columns
+
+    sync_conn = MagicMock()
+    sync_conn.dialect.name = "postgresql"
+    fake_inspector = MagicMock()
+    fake_inspector.get_table_names.return_value = ["conversations", "users"]
+    fake_inspector.get_columns.return_value = [{"name": "id"}, {"name": "user_id"}]
+
+    with patch("app.database.inspect", return_value=fake_inspector):
+        _ensure_user_id_columns(sync_conn)
+
+    # Must NOT execute ALTER TABLE when user_id already exists (prevents PostgreSQL aborted tx)
+    sync_conn.execute.assert_not_called()

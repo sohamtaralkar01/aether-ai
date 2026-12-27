@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from .config import settings
@@ -18,6 +18,8 @@ _db_url = normalize_database_url(settings.database_url)
 _engine_kwargs: dict = {"echo": False}
 if _db_url.startswith("postgresql+asyncpg://"):
     _engine_kwargs["pool_pre_ping"] = True
+    if "pooler.supabase.com" in _db_url:
+        _engine_kwargs["connect_args"] = {"statement_cache_size": 0}
 
 engine = create_async_engine(_db_url, **_engine_kwargs)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -197,26 +199,37 @@ class KnowledgeRelation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
+_USER_ID_TABLES = (
+    "conversations",
+    "agent_tasks",
+    "documents",
+    "research_runs",
+    "memory_notes",
+    "knowledge_entities",
+)
+
+
+def _ensure_user_id_columns(sync_conn) -> None:
+    inspector = inspect(sync_conn)
+    existing_tables = set(inspector.get_table_names())
+    dialect_name = sync_conn.dialect.name
+    for table in _USER_ID_TABLES:
+        if table not in existing_tables:
+            continue
+        columns = {col["name"] for col in inspector.get_columns(table)}
+        if "user_id" in columns:
+            continue
+        if dialect_name == "postgresql":
+            ddl = f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS user_id VARCHAR(36) DEFAULT 'local-dev-user'"
+        else:
+            ddl = f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR(36) DEFAULT 'local-dev-user'"
+        sync_conn.execute(text(ddl))
+
+
 async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        # Safe additive migration for existing local SQLite databases
-        tables = (
-            "conversations",
-            "agent_tasks",
-            "documents",
-            "research_runs",
-            "memory_notes",
-            "knowledge_entities",
-        )
-        for table in tables:
-            try:
-                await conn.execute(
-                    text(f"ALTER TABLE {table} ADD COLUMN user_id VARCHAR(36) DEFAULT 'local-dev-user'")
-                )
-            except Exception:
-                # Column already exists
-                pass
+        await conn.run_sync(_ensure_user_id_columns)
 
 
 async def get_session():
