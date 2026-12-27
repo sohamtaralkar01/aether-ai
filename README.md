@@ -72,7 +72,7 @@ Render cannot connect to Ollama on your MacBook. In production, AETHER uses:
 - **Supabase (Free Tier)** — hosted PostgreSQL database.
 - **Render (Free Tier)** — hosts the FastAPI backend (`apps/api`) using `render.yaml`.
 - **Vercel (Free Tier)** — hosts the Next.js frontend (`apps/web`).
-- **Google AI Studio (Gemini API)** — hosted chat (`gemini-2.5-flash`) and embeddings (`gemini-embedding-001`) via Gemini's OpenAI-compatible endpoint *(free tier has RPM/RPD limits)*.
+- **Google AI Studio (Gemini API)** — hosted chat (`gemini-3.5-flash-lite`) and embeddings (`gemini-embedding-001`) via Gemini's OpenAI-compatible endpoint *(free tier has RPM/RPD limits)*. `gemini-2.5-flash` was shut down for new API projects on December 1, 2026.
 
 ### Render Environment Variables (`apps/api`)
 Paste secret values **only** in the Render Dashboard:
@@ -82,9 +82,9 @@ Paste secret values **only** in the Render Dashboard:
 | `AETHER_ENV` | `production` |
 | `AETHER_DATABASE_URL` | Your Supabase PostgreSQL URL (`postgresql+asyncpg://...`) |
 | `AETHER_CORS_ORIGINS` | Your exact Vercel URL (e.g. `https://your-app.vercel.app`, no trailing slash) |
-| `AETHER_MODEL` | `openai:gemini-2.5-flash` |
+| `AETHER_MODEL` | `openai:gemini-3.5-flash-lite` |
 | `AETHER_OPENAI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` |
-| `AETHER_OPENAI_MODEL` | `gemini-2.5-flash` |
+| `AETHER_OPENAI_MODEL` | `gemini-3.5-flash-lite` |
 | `AETHER_OPENAI_API_KEY` | Your Google AI Studio API key *(secret)* |
 | `AETHER_EMBEDDING_PROVIDER` | `openai_compatible` |
 | `AETHER_OPENAI_EMBEDDING_MODEL` | `gemini-embedding-001` |
