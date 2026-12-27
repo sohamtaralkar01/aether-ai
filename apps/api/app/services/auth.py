@@ -83,7 +83,7 @@ def create_access_token(user: User, jti: str | None = None) -> tuple[str, str]:
                 "name": user.display_name,
                 "jti": token_jti,
                 "iat": now,
-                "exp": now + settings.jwt_expire_hours * 3600,
+                "exp": now + settings.jwt_expire_minutes * 60,
             },
             separators=(",", ":"),
         ).encode("utf-8")
@@ -99,6 +99,9 @@ def decode_access_token(token: str) -> dict | None:
         if len(parts) != 3:
             return None
         header_b64, payload_b64, sig_b64 = parts
+        header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+        if header.get("alg") != "HS256":
+            return None
         signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
         expected_sig = hmac.new(settings.jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
         actual_sig = _b64url_decode(sig_b64)
@@ -131,6 +134,18 @@ async def create_session_tokens(
     return access_token, raw_refresh
 
 
+async def revoke_all_user_sessions(session: AsyncSession, user_id: str) -> int:
+    rows = list(
+        await session.scalars(
+            select(AuthSession).where(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None))
+        )
+    )
+    now = _utcnow()
+    for row in rows:
+        row.revoked_at = now
+    return len(rows)
+
+
 async def rotate_refresh_token(
     session: AsyncSession,
     raw_refresh: str,
@@ -139,8 +154,13 @@ async def rotate_refresh_token(
     token_h = hash_token(raw_refresh)
     record = await session.scalar(select(AuthSession).where(AuthSession.refresh_token_hash == token_h))
     now = _utcnow()
-    if not record or record.revoked_at is not None:
+    if not record:
         raise HTTPException(status_code=401, detail="Invalid or revoked refresh token.")
+    if record.revoked_at is not None:
+        # Refresh token reuse detected: revoke all active sessions for this user.
+        await revoke_all_user_sessions(session, record.user_id)
+        await session.commit()
+        raise HTTPException(status_code=401, detail="Refresh token reuse detected. Please sign in again.")
 
     exp = record.expires_at
     if exp.tzinfo is None:

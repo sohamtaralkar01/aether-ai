@@ -24,11 +24,12 @@ from ..services.auth import (
     hash_password,
     hash_token,
     record_audit_log,
+    revoke_all_user_sessions,
     revoke_refresh_token,
     rotate_refresh_token,
     verify_password,
 )
-from ..services.rate_limit import _check_bucket
+from ..services.rate_limit import _check_bucket, get_client_ip
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -36,9 +37,7 @@ REFRESH_COOKIE_NAME = "aether_refresh"
 
 
 def _auth_rate_key(request: Request, action: str) -> str:
-    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    ip = forwarded or (request.client.host if request.client else "unknown")
-    return f"auth:{action}:{ip}"
+    return f"auth:{action}:{get_client_ip(request)}"
 
 
 def _set_refresh_cookie(response: Response, raw_refresh: str) -> None:
@@ -123,6 +122,7 @@ async def login(
 ):
     _check_bucket(_auth_rate_key(request, "login"), limit=15, window_seconds=60)
     email = payload.email.strip().lower()
+    _check_bucket(f"auth:login_email:{email}", limit=10, window_seconds=60)
     user = await session.scalar(select(User).where(User.email == email))
     if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
@@ -241,6 +241,7 @@ async def confirm_password_reset(
 
     user.password_hash = hash_password(payload.new_password)
     record.used_at = now
+    await revoke_all_user_sessions(session, user.id)
     await record_audit_log(
         session,
         action="auth.password_reset_completed",

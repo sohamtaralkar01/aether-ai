@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ConversationOut(BaseModel):
@@ -271,6 +271,13 @@ class RegisterRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     display_name: str = Field(default="AETHER User", min_length=2, max_length=120)
 
+    @field_validator("password")
+    @classmethod
+    def reject_blank_password(cls, value: str) -> str:
+        if not value.strip() or len(value.strip()) < 8:
+            raise ValueError("Password must contain at least 8 non-whitespace characters.")
+        return value
+
 
 class LoginRequest(BaseModel):
     email: str = Field(min_length=5, max_length=255)
@@ -306,6 +313,13 @@ class PasswordResetRequest(BaseModel):
 class PasswordResetConfirm(BaseModel):
     token: str = Field(min_length=16, max_length=256)
     new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def reject_blank_new_password(cls, value: str) -> str:
+        if not value.strip() or len(value.strip()) < 8:
+            raise ValueError("Password must contain at least 8 non-whitespace characters.")
+        return value
 
 
 class WorkspaceCreate(BaseModel):

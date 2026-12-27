@@ -26,17 +26,14 @@ def test_refresh_rotation_and_logout_revocation(monkeypatch):
         refresh_2 = ref.json()["refresh_token"]
         assert refresh_2 and refresh_2 != refresh_1
 
-        # Old refresh token is revoked and must fail
-        reuse = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_1})
-        assert reuse.status_code == 401
-
         # Logout revokes current refresh token
         out = client.post("/api/v1/auth/logout", json={"refresh_token": refresh_2})
         assert out.status_code == 200
         assert out.json()["session_revoked"] is True
 
-        after_logout = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_2})
-        assert after_logout.status_code == 401
+        # Old and logged-out refresh tokens must both fail
+        assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_1}).status_code == 401
+        assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_2}).status_code == 401
 
 
 @pytest.mark.anyio

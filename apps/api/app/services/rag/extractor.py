@@ -6,7 +6,12 @@ from pathlib import Path
 from docx import Document as DocxDocument
 from pypdf import PdfReader
 
-ALLOWED_EXTENSIONS = {"pdf", "txt", "md", "docx", "csv"}
+ALLOWED_EXTENSIONS = {
+    "pdf", "txt", "md", "docx", "csv",
+    # Code & structured config files
+    "py", "js", "ts", "tsx", "jsx", "go", "rs", "java", "c", "cpp", "h",
+    "json", "yaml", "yml", "sql", "html", "css", "sh",
+}
 
 
 class ExtractionError(ValueError):
@@ -59,7 +64,10 @@ def extract_document(file_path: Path, file_type: str) -> list[ExtractedSegment]:
                     segments.append(ExtractedSegment(text=cleaned, page_number=index))
         except Exception as exc:
             raise ExtractionError(f"Failed to read PDF file: {type(exc).__name__}.") from exc
-    elif ext in {"txt", "md"}:
+    elif ext in {
+        "txt", "md", "py", "js", "ts", "tsx", "jsx", "go", "rs", "java",
+        "c", "cpp", "h", "json", "yaml", "yml", "sql", "html", "css", "sh",
+    }:
         raw = file_path.read_text(encoding="utf-8", errors="replace")
         cleaned = _clean_text(raw)
         if cleaned:

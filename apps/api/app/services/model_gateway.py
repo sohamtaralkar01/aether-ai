@@ -17,6 +17,63 @@ class ModelResult:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     latency_ms: int = 0
+    estimated_cost_usd: float | None = None
+
+
+# Conservative reference USD pricing per 1M tokens (input, output). Local/unknown models return None.
+_MODEL_PRICE_PER_M: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-3.5-flash": (0.15, 0.60),
+    "gemini-3.5-flash-lite": (0.075, 0.30),
+    "gpt-4o-mini": (0.15, 0.60),
+    "gpt-4o": (2.50, 10.00),
+    "claude-3-5-haiku-latest": (0.80, 4.00),
+    "claude-3-7-sonnet-latest": (3.00, 15.00),
+    "deepseek-chat": (0.27, 1.10),
+}
+
+
+def estimate_cost_usd(model: str, prompt_tokens: int | None, completion_tokens: int | None) -> float | None:
+    if prompt_tokens is None and completion_tokens is None:
+        return None
+    base = model.split(":")[-1].strip().lower()
+    pricing = _MODEL_PRICE_PER_M.get(base)
+    if not pricing:
+        return None
+    in_price, out_price = pricing
+    cost = ((prompt_tokens or 0) * in_price + (completion_tokens or 0) * out_price) / 1_000_000.0
+    return round(cost, 8)
+
+
+async def record_model_usage(
+    *,
+    user_id: str,
+    provider: str,
+    model: str,
+    feature: str,
+    prompt_tokens: int | None,
+    completion_tokens: int | None,
+    latency_ms: int,
+    status: str = "ok",
+) -> None:
+    from .. import database
+    try:
+        async with database.SessionLocal() as session:
+            session.add(
+                database.ModelUsageLog(
+                    user_id=user_id,
+                    provider=provider,
+                    model=model,
+                    feature=feature,
+                    prompt_tokens=prompt_tokens or 0,
+                    completion_tokens=completion_tokens or 0,
+                    latency_ms=latency_ms,
+                    status=status,
+                )
+            )
+            await session.commit()
+    except Exception:
+        pass
 
 
 async def _call_ollama(
@@ -153,6 +210,7 @@ async def _call_openai_compatible(
         prompt_tokens=usage.get("prompt_tokens"),
         completion_tokens=usage.get("completion_tokens"),
         latency_ms=latency_ms,
+        estimated_cost_usd=estimate_cost_usd(model_name, usage.get("prompt_tokens"), usage.get("completion_tokens")),
     )
 
 
@@ -173,6 +231,8 @@ async def generate_with_metadata(
     temperature: float = 0.3,
     num_ctx: int | None = None,
     max_tokens: int | None = None,
+    user_id: str | None = None,
+    feature: str = "chat",
 ) -> ModelResult:
     candidates: list[str] = [model or settings.model]
     if settings.fallback_model and settings.fallback_model not in candidates:
@@ -186,13 +246,37 @@ async def generate_with_metadata(
         for attempt in range(settings.max_retries + 1):
             try:
                 if provider == "openai_compatible":
-                    return await _call_openai_compatible(messages, resolved_name, temperature, max_tokens)
-                return await _call_ollama(messages, resolved_name, temperature, effective_ctx, max_tokens)
+                    result = await _call_openai_compatible(messages, resolved_name, temperature, max_tokens)
+                else:
+                    result = await _call_ollama(messages, resolved_name, temperature, effective_ctx, max_tokens)
+                if user_id:
+                    await record_model_usage(
+                        user_id=user_id,
+                        provider=result.provider,
+                        model=result.model,
+                        feature=feature,
+                        prompt_tokens=result.prompt_tokens,
+                        completion_tokens=result.completion_tokens,
+                        latency_ms=result.latency_ms,
+                        status="ok",
+                    )
+                return result
             except ModelUnavailable as exc:
                 last_error = exc
                 if attempt < settings.max_retries:
                     await asyncio.sleep(0.5 * (2 ** attempt))
 
+    if user_id:
+        await record_model_usage(
+            user_id=user_id,
+            provider=_resolve_provider(candidates[0])[0],
+            model=candidates[0],
+            feature=feature,
+            prompt_tokens=0,
+            completion_tokens=0,
+            latency_ms=0,
+            status="error",
+        )
     raise ModelUnavailable(str(last_error) if last_error else "No configured model could be reached.")
 
 

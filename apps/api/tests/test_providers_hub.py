@@ -82,6 +82,7 @@ def test_environment_aware_status_in_production(monkeypatch):
     monkeypatch.setattr(settings, "env", "production")
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "jwt_secret", "strong-test-secret-for-prod-status-check")
+    monkeypatch.setattr(settings, "encryption_key", "strong-enc-key-for-prod-status-check")
     with TestClient(app) as client:
         reg = client.post(
             "/api/v1/auth/register",

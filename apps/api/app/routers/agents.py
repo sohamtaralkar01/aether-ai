@@ -1,12 +1,14 @@
 import asyncio
+import json
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..agents.graph import run_agent_task
 from ..config import settings
-from ..database import AgentEvent, AgentTask, CustomAgent, get_session
+from ..database import AgentEvent, AgentTask, Conversation, CustomAgent, get_session
 from ..schemas import AgentEventOut, AgentTaskCreate, AgentTaskOut
 from ..services.auth import AuthUser, record_audit_log
 from ..services.rate_limit import limit_llm_requests, limit_read_requests
@@ -68,6 +70,10 @@ async def create_agent_task(
     user: AuthUser = Depends(limit_llm_requests),
 ):
     selected_model = payload.model or settings.model
+    if payload.conversation_id:
+        conv = await session.get(Conversation, payload.conversation_id)
+        if not conv or conv.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Conversation not found")
     task = AgentTask(
         user_id=user.id,
         goal=payload.goal.strip(),
@@ -122,6 +128,53 @@ async def get_agent_task_events(
     return list(result)
 
 
+@router.get("/tasks/{task_id}/stream")
+async def stream_agent_task_events(
+    task_id: str,
+    session: AsyncSession = Depends(get_session),
+    user: AuthUser = Depends(limit_read_requests),
+):
+    task = await session.get(AgentTask, task_id)
+    if not task or task.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Agent task not found")
+
+    async def event_generator():
+        from .. import database
+        last_seq = 0
+        terminal = {"completed", "failed", "budget_exceeded", "cancelled"}
+        for _ in range(180):
+            async with database.SessionLocal() as s:
+                current = await s.get(AgentTask, task_id)
+                events = list(
+                    await s.scalars(
+                        select(AgentEvent)
+                        .where(AgentEvent.task_id == task_id, AgentEvent.seq > last_seq)
+                        .order_by(AgentEvent.seq)
+                    )
+                )
+            for ev in events:
+                last_seq = ev.seq
+                payload = {
+                    "seq": ev.seq,
+                    "agent_name": ev.agent_name,
+                    "event_type": ev.event_type,
+                    "summary": ev.summary,
+                    "duration_ms": ev.duration_ms,
+                }
+                yield f"event: agent_event\ndata: {json.dumps(payload)}\n\n"
+            if not current or current.status in terminal:
+                status_payload = {"task_id": task_id, "status": current.status if current else "missing"}
+                yield f"event: done\ndata: {json.dumps(status_payload)}\n\n"
+                return
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
 @router.post("/tasks/{task_id}/cancel", response_model=TaskActionResponse)
 async def cancel_agent_task(
     task_id: str,
@@ -131,6 +184,8 @@ async def cancel_agent_task(
     task = await session.get(AgentTask, task_id)
     if not task or task.user_id != user.id:
         raise HTTPException(status_code=404, detail="Agent task not found")
+    if task.status not in {"queued", "running", "awaiting_approval"}:
+        raise HTTPException(status_code=400, detail=f"Cannot approve task in '{task.status}' state.")
     if task.status not in {"queued", "running", "awaiting_approval"}:
         raise HTTPException(status_code=400, detail=f"Cannot cancel task in '{task.status}' state.")
 
@@ -195,6 +250,8 @@ async def approve_agent_task(
     task = await session.get(AgentTask, task_id)
     if not task or task.user_id != user.id:
         raise HTTPException(status_code=404, detail="Agent task not found")
+    if task.status not in {"queued", "running", "awaiting_approval"}:
+        raise HTTPException(status_code=400, detail=f"Cannot approve task in '{task.status}' state.")
 
     next_seq = 1
     existing_events = list(

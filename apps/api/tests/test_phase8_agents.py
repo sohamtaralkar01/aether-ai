@@ -35,16 +35,19 @@ def test_agent_cancel_retry_approve_and_custom_agents(monkeypatch):
         assert client.post(f"/api/v1/agents/tasks/{task_id}/retry", headers=bob_h).status_code == 404
         assert client.post(f"/api/v1/agents/tasks/{task_id}/approve", headers=bob_h).status_code == 404
 
+        # Approve records human event while task is active
+        approved = client.post(f"/api/v1/agents/tasks/{task_id}/approve", headers=alice_h)
+        assert approved.status_code == 200
+        events = client.get(f"/api/v1/agents/tasks/{task_id}/events", headers=alice_h).json()
+        assert any(e["agent_name"] == "human" and e["event_type"] == "approval" for e in events)
+
         # Cancel Alice's task
         cancelled = client.post(f"/api/v1/agents/tasks/{task_id}/cancel", headers=alice_h)
         assert cancelled.status_code == 200
         assert cancelled.json()["status"] == "cancelled"
 
-        # Approve records human event
-        approved = client.post(f"/api/v1/agents/tasks/{task_id}/approve", headers=alice_h)
-        assert approved.status_code == 200
-        events = client.get(f"/api/v1/agents/tasks/{task_id}/events", headers=alice_h).json()
-        assert any(e["agent_name"] == "human" and e["event_type"] == "approval" for e in events)
+        # Approving a cancelled task is rejected
+        assert client.post(f"/api/v1/agents/tasks/{task_id}/approve", headers=alice_h).status_code == 400
 
         # Retry creates a new task with same goal
         with patch("app.routers.agents.run_agent_task", new=AsyncMock(return_value=None)):

@@ -90,6 +90,59 @@ async def upload_document(
         raise HTTPException(status_code=422 if isinstance(exc, ExtractionError) else 503, detail=str(exc)) from exc
 
 
+from pydantic import BaseModel, Field
+from ..services.rag.web_loader import fetch_webpage_segments
+
+
+class UrlIngestRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+
+
+@router.post("/documents/url", response_model=DocumentOut, status_code=201)
+async def ingest_webpage(
+    payload: UrlIngestRequest,
+    session: AsyncSession = Depends(get_session),
+    user: AuthUser = Depends(limit_llm_requests),
+):
+    try:
+        host, segments = await fetch_webpage_segments(payload.url)
+        chunks = chunk_segments(segments)
+        if not chunks:
+            raise ExtractionError("Webpage produced no indexable text chunks.")
+        vectors = await embed_texts([c.content for c in chunks])
+    except ExtractionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except EmbeddingUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    doc = Document(
+        id=str(uuid4()),
+        user_id=user.id,
+        filename=f"{host}.html"[:255],
+        file_type="web",
+        size_bytes=sum(len(c.content.encode("utf-8")) for c in chunks),
+        storage_path=payload.url[:1000],
+        status="ready",
+        chunk_count=len(chunks),
+    )
+    session.add(doc)
+    await session.flush()
+    for chunk, vector in zip(chunks, vectors):
+        session.add(
+            DocumentChunk(
+                document_id=doc.id,
+                chunk_index=chunk.chunk_index,
+                page_number=None,
+                content=chunk.content,
+                char_count=len(chunk.content),
+                embedding_json=json.dumps(vector),
+            )
+        )
+    await session.commit()
+    await session.refresh(doc)
+    return doc
+
+
 @router.get("/documents", response_model=list[DocumentOut])
 async def list_documents(
     session: AsyncSession = Depends(get_session),

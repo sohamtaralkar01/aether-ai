@@ -29,6 +29,16 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     research_search_timeout_seconds: float = 12
 
+    # Phase 2 Voice (server-side keys only, never exposed to frontend)
+    gemini_api_key: str = ""
+    voice_provider: str = "gemini_live"
+    gemini_live_model: str = "models/gemini-live-2.5-flash-native-audio"
+    openai_realtime_api_key: str = ""
+    openai_realtime_model: str = "gpt-realtime-2.1"
+    sarvam_api_key: str = ""
+    sarvam_stt_model: str = "saaras:v4"
+    sarvam_tts_model: str = "bulbul:v4-flash"
+
     # Agent safety & execution budget (tuned for 16 GB Apple Silicon)
     default_max_agent_iterations: int = 6
     agent_max_execution_seconds: float = 180
@@ -37,7 +47,7 @@ class Settings(BaseSettings):
     auth_required: bool = False
     jwt_secret: str = "dev-only-change-me-in-production"
     encryption_key: str = ""
-    jwt_expire_hours: int = 2
+    jwt_expire_minutes: int = 30
     refresh_expire_days: int = 30
     cookie_secure: bool = False
     rate_limit_enabled: bool = True
@@ -66,10 +76,26 @@ class Settings(BaseSettings):
                 raise RuntimeError(
                     "AETHER_JWT_SECRET must be set to a strong random value (>= 24 chars) in production."
                 )
+            if not self.encryption_key or len(self.encryption_key.strip()) < 24:
+                raise RuntimeError(
+                    "AETHER_ENCRYPTION_KEY must be set to a strong random value (>= 24 chars) in production."
+                )
 
     @property
     def openai_configured(self) -> bool:
         return bool(self.openai_base_url.strip() and self.openai_api_key.strip() and self.openai_model.strip())
+
+    @property
+    def effective_gemini_api_key(self) -> str:
+        if self.gemini_api_key.strip():
+            return self.gemini_api_key.strip()
+        if "generativelanguage.googleapis.com" in self.openai_base_url.lower() and self.openai_api_key.strip():
+            return self.openai_api_key.strip()
+        return ""
+
+    @property
+    def voice_configured(self) -> bool:
+        return bool(self.effective_gemini_api_key)
 
 
 settings = Settings()

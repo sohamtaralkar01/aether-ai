@@ -90,7 +90,7 @@ def test_document_upload_hybrid_search_ask_and_delete(tmp_path, monkeypatch):
         assert len(body["sources"]) == 1
 
         # Reject invalid extension
-        bad = client.post("/api/v1/documents", files={"file": ("script.sh", b"echo hi", "text/plain")})
+        bad = client.post("/api/v1/documents", files={"file": ("malware.exe", b"binary", "application/octet-stream")})
         assert bad.status_code == 400
 
         # Delete document

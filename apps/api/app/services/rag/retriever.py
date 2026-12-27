@@ -10,14 +10,20 @@ from ...database import Document, DocumentChunk
 from ...schemas import RetrievedChunk
 
 _STOPWORDS = {
+    # English
     "the", "and", "for", "that", "this", "with", "from", "your", "are", "was", "were",
     "have", "has", "had", "not", "but", "what", "when", "where", "which", "who", "how",
     "can", "will", "into", "about", "more", "than", "then", "also", "its", "our", "out",
+    # Hindi (Devanagari common postpositions/auxiliaries)
+    "है", "हैं", "था", "थे", "थी", "और", "या", "के", "का", "की", "को", "में", "से", "पर",
+    "एक", "यह", "वह", "इस", "उस", "कर", "करने", "लिए", "भी", "ही", "तो", "ने", "जो",
 }
 
 
 def _tokenize(text: str) -> list[str]:
-    return [t for t in re.findall(r"[a-zA-Z0-9]+", text.lower()) if len(t) > 1 and t not in _STOPWORDS]
+    # Matches Latin/alphanumeric words (including code tokens) AND Devanagari Hindi words.
+    tokens = re.findall(r"[a-zA-Z0-9_]+|[\u0900-\u097F]+", text.lower())
+    return [t for t in tokens if len(t) > 1 and t not in _STOPWORDS]
 
 
 def _bm25_scores(query: str, docs: list[str], k1: float = 1.5, b: float = 0.75) -> list[float]:
