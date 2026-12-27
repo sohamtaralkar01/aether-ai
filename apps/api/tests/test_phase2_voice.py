@@ -74,6 +74,31 @@ def test_voice_providers_endpoint_and_no_secret_leak(monkeypatch):
         assert "sk-rt-secret-value-xyz" not in str(body)
         whisper = next(p for p in body["providers"] if p["id"] == "local_whisper")
         assert "slower" in whisper["latency_tier"].lower()
+        assert whisper["supported"] is False
+        assert whisper["status"] == "coming_soon"
+        for pid in ("openai_realtime", "sarvam", "local_whisper"):
+            entry = next(p for p in body["providers"] if p["id"] == pid)
+            assert entry["supported"] is False
+            assert entry["status"] == "coming_soon"
+            assert "coming soon" in entry["name"].lower()
+        gemini = next(p for p in body["providers"] if p["id"] == "gemini_live")
+        assert gemini["supported"] is True
+
+
+def test_voice_ws_rejects_coming_soon_providers(monkeypatch):
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "gemini_api_key", "AIzaFAKEKEYDONOTEXPOSE12345")
+
+    with TestClient(app) as client:
+        for pid in ("openai_realtime", "sarvam", "local_whisper"):
+            with client.websocket_connect(f"/api/v1/voice/live?provider={pid}") as ws:
+                msg = ws.receive_json()
+                assert msg["type"] == "error"
+                assert "coming soon" in msg["message"].lower()
+                assert pid in msg["message"].lower()
+                assert "gemini_live" in msg["message"].lower()
+                state_msg = ws.receive_json()
+                assert state_msg == {"type": "state", "state": "idle", "level": 0.0}
 
 
 def test_voice_ws_reports_error_when_unconfigured(monkeypatch):

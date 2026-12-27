@@ -1,14 +1,16 @@
 """Swappable voice provider registry (Phase 2 Step 4).
 
-Model names verified against official docs:
-- Gemini Live: models/gemini-live-2.5-flash-native-audio
-- OpenAI Realtime: gpt-realtime-2.1 (wss://api.openai.com/v1/live/sessions)
-- Sarvam AI: saaras:v4 (STT) + bulbul:v4-flash (TTS) for Hindi/Hinglish
-- Local Whisper + Local TTS: slower local fallback (never faked as fast)
+Transport status:
+- Gemini Live (models/gemini-live-2.5-flash-native-audio): implemented, not live-tested
+- OpenAI Realtime (gpt-realtime-2.1): coming soon — listed only, no transport adapter yet
+- Sarvam AI (saaras:v4 + bulbul:v4-flash): coming soon — listed only, no transport adapter yet
+- Local Whisper + Local TTS: coming soon — listed only, no local STT runner/transport yet
 """
 
 import importlib.util
 from ...config import settings
+
+SUPPORTED_VOICE_PROVIDERS = {"gemini_live"}
 
 
 def list_voice_providers() -> list[dict]:
@@ -26,43 +28,49 @@ def list_voice_providers() -> list[dict]:
             "kind": "speech_to_speech",
             "languages": ["en", "hi", "hinglish"],
             "configured": settings.voice_configured,
+            "supported": True,
+            "status": "implemented_untested",
             "latency_tier": "realtime (<1.5s target)",
-            "is_default": settings.voice_provider == "gemini_live",
+            "is_default": settings.voice_provider == "gemini_live" or settings.voice_provider not in SUPPORTED_VOICE_PROVIDERS,
         },
         {
             "id": "openai_realtime",
-            "name": "OpenAI Realtime",
+            "name": "OpenAI Realtime (coming soon)",
             "model": settings.openai_realtime_model,
             "kind": "speech_to_speech",
             "endpoint": "wss://api.openai.com/v1/live/sessions",
             "languages": ["en", "hi", "hinglish"],
             "configured": bool(openai_rt_key),
-            "latency_tier": "realtime (<1.5s target)",
-            "is_default": settings.voice_provider == "openai_realtime",
+            "supported": False,
+            "status": "coming_soon",
+            "latency_tier": "coming soon — transport not implemented",
+            "note": "Coming soon — listed only; no transport adapter is implemented yet.",
+            "is_default": False,
         },
         {
             "id": "sarvam",
-            "name": "Sarvam AI (Hindi / Hinglish)",
+            "name": "Sarvam AI (coming soon)",
             "model": f"{settings.sarvam_stt_model} + {settings.sarvam_tts_model}",
             "kind": "stt_tts_pipeline",
             "languages": ["hi", "hinglish", "en"],
             "configured": bool(settings.sarvam_api_key.strip()),
-            "latency_tier": "low-latency (sub-250ms TTS)",
-            "is_default": settings.voice_provider == "sarvam",
+            "supported": False,
+            "status": "coming_soon",
+            "latency_tier": "coming soon — transport not implemented",
+            "note": "Coming soon — listed only; no STT/TTS transport adapter is implemented yet.",
+            "is_default": False,
         },
         {
             "id": "local_whisper",
-            "name": "Local Whisper + Local TTS (slower)",
+            "name": "Local Whisper + Local TTS (coming soon)",
             "model": "whisper-small + browser-tts",
             "kind": "local_fallback",
             "languages": ["en", "hi"],
             "configured": whisper_installed and not settings.is_production,
-            "latency_tier": "slower — local fallback",
-            "note": (
-                "Available locally on Apple Silicon."
-                if (whisper_installed and not settings.is_production)
-                else "Install optional faster-whisper locally (unavailable on cloud Render)."
-            ),
-            "is_default": settings.voice_provider == "local_whisper",
+            "supported": False,
+            "status": "coming_soon",
+            "latency_tier": "coming soon — slower local fallback",
+            "note": "Coming soon — listed only; local Whisper + TTS transport is not implemented yet.",
+            "is_default": False,
         },
     ]

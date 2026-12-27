@@ -12,6 +12,8 @@ type VoiceProviderInfo = {
   model: string;
   kind: string;
   configured: boolean;
+  supported?: boolean;
+  status?: string;
   latency_tier: string;
   note?: string;
 };
@@ -486,15 +488,27 @@ export default function VoicePanel({
             <span>Voice Provider</span>
             <select
               value={selectedProvider}
-              onChange={(e) => setSelectedProvider(e.target.value)}
+              onChange={(e) => {
+                const chosen = providers.find((p) => p.id === e.target.value);
+                if (chosen && chosen.supported === false) return;
+                setSelectedProvider(e.target.value);
+              }}
               aria-label="Select voice provider"
-              style={{ maxWidth: 220 }}
+              style={{ maxWidth: 260 }}
             >
-              {providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}{p.configured ? "" : " (not set)"}
-                </option>
-              ))}
+              {providers.map((p) => {
+                const supported = p.supported !== false;
+                const label = supported
+                  ? `${p.name}${p.configured ? "" : " (not set)"}`
+                  : p.name.toLowerCase().includes("coming soon")
+                    ? p.name
+                    : `${p.name} (coming soon)`;
+                return (
+                  <option key={p.id} value={p.id} disabled={!supported}>
+                    {label}
+                  </option>
+                );
+              })}
               {providers.length === 0 && <option value="gemini_live">Gemini Live</option>}
             </select>
           </label>

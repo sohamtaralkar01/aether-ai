@@ -34,20 +34,22 @@ def detect_voice_command(text: str) -> tuple[str, str]:
     return "chat", clean
 
 
-from ..services.voice.providers import list_voice_providers
+from ..services.voice.providers import SUPPORTED_VOICE_PROVIDERS, list_voice_providers
 
 
 @router.get("/providers")
 async def get_voice_providers(_user: AuthUser = Depends(limit_read_requests)):
     """List swappable voice providers with real availability (never exposes API keys)."""
-    return {"active": settings.voice_provider, "providers": list_voice_providers()}
+    active = settings.voice_provider if settings.voice_provider in SUPPORTED_VOICE_PROVIDERS else "gemini_live"
+    return {"active": active, "providers": list_voice_providers()}
 
 
 @router.get("/config")
 async def get_voice_config(_user: AuthUser = Depends(limit_read_requests)):
     """Return safe, secret-free voice capabilities and active provider info."""
+    active = settings.voice_provider if settings.voice_provider in SUPPORTED_VOICE_PROVIDERS else "gemini_live"
     return {
-        "provider": settings.voice_provider,
+        "provider": active,
         "model": settings.gemini_live_model,
         "configured": settings.voice_configured,
         "languages": ["en", "hi", "hinglish"],
@@ -65,6 +67,7 @@ async def get_voice_config(_user: AuthUser = Depends(limit_read_requests)):
 async def voice_live_ws(
     websocket: WebSocket,
     token: str | None = Query(default=None),
+    provider: str | None = Query(default=None),
 ):
     """Server-side relay to Gemini Live so API keys never leave the backend.
 
@@ -82,6 +85,21 @@ async def voice_live_ws(
             return
 
     await websocket.accept()
+    requested_provider = (provider or settings.voice_provider or "gemini_live").strip().lower()
+    if requested_provider not in SUPPORTED_VOICE_PROVIDERS:
+        await websocket.send_json(
+            {
+                "type": "error",
+                "message": (
+                    f"Voice provider '{requested_provider}' is coming soon and is not implemented yet. "
+                    "Only 'gemini_live' is currently supported."
+                ),
+            }
+        )
+        await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
+        await websocket.close(code=1008)
+        return
+
     api_key = settings.effective_gemini_api_key
     if not api_key:
         await websocket.send_json(
