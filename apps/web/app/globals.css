@@ -10,6 +10,8 @@ html, body {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
 }
 
 code, pre, .mono {
@@ -38,7 +40,7 @@ code, pre, .mono {
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
 
   display: flex;
-  min-height: 100vh;
+  min-height: 100dvh;
   background: var(--bg);
   color: var(--text);
   transition: background-color 180ms ease, color 180ms ease;
@@ -104,14 +106,19 @@ code, pre, .mono {
   width: 256px;
   background: var(--surface);
   border-right: 1px solid var(--border);
-  padding: 18px 12px;
+  padding: calc(18px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  height: 100vh;
+  height: 100dvh;
   position: sticky;
   top: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sidebar-backdrop {
+  display: none;
 }
 
 .sidebar.collapsed {
@@ -374,18 +381,18 @@ code, pre, .mono {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .topbar {
-  height: 56px;
+  min-height: 56px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 24px;
-  gap: 12px;
+  padding: env(safe-area-inset-top) 24px 0;
+  gap: 10px;
   position: sticky;
   top: 0;
   z-index: 10;
@@ -1346,18 +1353,53 @@ code, pre, .mono {
 
 @media (max-width: 760px) {
   .sidebar {
-    width: 248px;
+    width: min(286px, 84vw);
     position: fixed;
-    z-index: 25;
+    z-index: 40;
     inset: 0 auto 0 0;
     box-shadow: var(--shadow);
   }
   .sidebar.collapsed { display: none; }
-  .topbar { padding: 0 14px; }
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.56);
+    backdrop-filter: blur(2px);
+    z-index: 35;
+  }
+  .topbar {
+    padding: env(safe-area-inset-top) calc(12px + env(safe-area-inset-right)) 0 calc(12px + env(safe-area-inset-left));
+  }
+  .crumb, .slash { display: none; }
   .mobile-menu { display: grid; }
-  .chat-area, .studio-area { padding: 18px 14px 12px; }
+  .icon-button { width: 38px; height: 38px; }
+  .nav-item { min-height: 40px; padding: 9px 10px; }
+  .new-chat { height: 42px; }
+  .send-button { width: 38px; height: 38px; }
+  .run-button { height: 40px; }
+  .chat-area {
+    padding: 16px calc(12px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
+  }
+  .studio-area {
+    padding: 16px calc(14px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+  }
+  .composer textarea,
+  .studio-form textarea,
+  .kb-form input,
+  .mem-form input,
+  .model-select,
+  .budget-label select {
+    font-size: 16px !important; /* Prevents iOS Safari auto-zoom on input focus */
+  }
+  .kb-form { flex-direction: column; }
+  .kb-form .run-button { width: 100%; }
+  .studio-controls { flex-wrap: wrap; }
   .suggestions { grid-template-columns: 1fr; }
   .kpi-grid { grid-template-columns: 1fr; }
-  .model-select { max-width: 115px; }
+  .model-select { max-width: 132px; }
   .provider-chip { display: none; }
+  .settings-list div { flex-direction: column; gap: 4px; }
+  .timeline-row { flex-direction: column; gap: 6px; }
+  .auth-card { padding: 24px 20px; }
 }

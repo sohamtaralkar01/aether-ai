@@ -294,6 +294,19 @@ export default function Home() {
   const [view, setView] = useState<View>("dashboard");
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth <= 760) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
+  const navigateTo = useCallback((next: View) => {
+    setView(next);
+    if (typeof window !== "undefined" && window.innerWidth <= 760) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
   // Auth state (immediate login gate; zero guest bypass)
   const [authChecked, setAuthChecked] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
@@ -633,14 +646,14 @@ export default function Home() {
   }, [activeRun, loadRunDetail]);
 
   function newChat() {
-    setView("chat");
+    navigateTo("chat");
     setConversationId(null);
     setMessages([]);
     setError("");
   }
 
   async function selectConversation(id: string) {
-    setView("chat");
+    navigateTo("chat");
     setConversationId(id);
     setError("");
     try {
@@ -1078,6 +1091,7 @@ export default function Home() {
 
   return (
     <main className={dark ? "shell dark" : "shell light"}>
+      {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-hidden="true" />}
       <aside className={`sidebar ${sidebarOpen ? "" : "collapsed"}`}>
         <div className="brand">
           <div className="brand-mark"><BrainCircuit size={16} /></div>
@@ -1091,54 +1105,54 @@ export default function Home() {
 
         <div className="nav-group">
           <div className="nav-label">Platform</div>
-          <button className={`nav-item ${view === "dashboard" ? "active" : ""}`} onClick={() => { setView("dashboard"); loadAnalytics(); loadModels(); }}>
+          <button className={`nav-item ${view === "dashboard" ? "active" : ""}`} onClick={() => { navigateTo("dashboard"); loadAnalytics(); loadModels(); }}>
             <LayoutDashboard size={15} /> Dashboard
           </button>
-          <button className={`nav-item ${view === "chat" ? "active" : ""}`} onClick={() => setView("chat")}>
+          <button className={`nav-item ${view === "chat" ? "active" : ""}`} onClick={() => navigateTo("chat")}>
             <Bot size={15} /> AI Workspace
           </button>
-          <button className={`nav-item ${view === "agents" ? "active" : ""}`} onClick={() => { setView("agents"); loadAgentTasks(); }}>
+          <button className={`nav-item ${view === "agents" ? "active" : ""}`} onClick={() => { navigateTo("agents"); loadAgentTasks(); }}>
             <Workflow size={15} /> Agents
           </button>
-          <button className={`nav-item ${view === "tasks" ? "active" : ""}`} onClick={() => { setView("tasks"); loadAgentTasks(); }}>
+          <button className={`nav-item ${view === "tasks" ? "active" : ""}`} onClick={() => { navigateTo("tasks"); loadAgentTasks(); }}>
             <ListChecks size={15} /> Tasks
           </button>
-          <button className={`nav-item ${view === "research" ? "active" : ""}`} onClick={() => { setView("research"); loadResearchRuns(); loadMemories(); }}>
+          <button className={`nav-item ${view === "research" ? "active" : ""}`} onClick={() => { navigateTo("research"); loadResearchRuns(); loadMemories(); }}>
             <Search size={15} /> Research Studio
           </button>
         </div>
 
         <div className="nav-group">
           <div className="nav-label">Intelligence</div>
-          <button className={`nav-item ${view === "knowledge" ? "active" : ""}`} onClick={() => { setView("knowledge"); loadDocuments(); }}>
+          <button className={`nav-item ${view === "knowledge" ? "active" : ""}`} onClick={() => { navigateTo("knowledge"); loadDocuments(); }}>
             <Database size={15} /> Knowledge Base
           </button>
-          <button className={`nav-item ${view === "documents" ? "active" : ""}`} onClick={() => { setView("documents"); loadDocuments(); }}>
+          <button className={`nav-item ${view === "documents" ? "active" : ""}`} onClick={() => { navigateTo("documents"); loadDocuments(); }}>
             <FolderOpen size={15} /> Documents
           </button>
-          <button className={`nav-item ${view === "memory" ? "active" : ""}`} onClick={() => { setView("memory"); loadMemories(); }}>
+          <button className={`nav-item ${view === "memory" ? "active" : ""}`} onClick={() => { navigateTo("memory"); loadMemories(); }}>
             <Sparkles size={15} /> Memory
           </button>
-          <button className={`nav-item ${view === "graph" ? "active" : ""}`} onClick={() => { setView("graph"); loadGraph(); loadDocuments(); }}>
+          <button className={`nav-item ${view === "graph" ? "active" : ""}`} onClick={() => { navigateTo("graph"); loadGraph(); loadDocuments(); }}>
             <Network size={15} /> Knowledge Graph
           </button>
         </div>
 
         <div className="nav-group">
           <div className="nav-label">System</div>
-          <button className={`nav-item ${view === "models" ? "active" : ""}`} onClick={() => { setView("models"); loadModels(); loadSystemInfo(); loadProviders(); }}>
+          <button className={`nav-item ${view === "models" ? "active" : ""}`} onClick={() => { navigateTo("models"); loadModels(); loadSystemInfo(); loadProviders(); }}>
             <Cpu size={15} /> Model Hub
           </button>
-          <button className={`nav-item ${view === "automation" ? "active" : ""}`} onClick={() => { setView("automation"); loadWorkflows(); }}>
+          <button className={`nav-item ${view === "automation" ? "active" : ""}`} onClick={() => { navigateTo("automation"); loadWorkflows(); }}>
             <Zap size={15} /> Automation Studio
           </button>
-          <button className={`nav-item ${view === "integrations" ? "active" : ""}`} onClick={() => { setView("integrations"); loadIntegrations(); }}>
+          <button className={`nav-item ${view === "integrations" ? "active" : ""}`} onClick={() => { navigateTo("integrations"); loadIntegrations(); }}>
             <Plug size={15} /> Integrations
           </button>
-          <button className={`nav-item ${view === "analytics" ? "active" : ""}`} onClick={() => { setView("analytics"); loadAnalytics(); }}>
+          <button className={`nav-item ${view === "analytics" ? "active" : ""}`} onClick={() => { navigateTo("analytics"); loadAnalytics(); }}>
             <BarChart3 size={15} /> Analytics
           </button>
-          <button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => { setView("settings"); loadSystemInfo(); }}>
+          <button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => { navigateTo("settings"); loadSystemInfo(); }}>
             <Settings2 size={15} /> Settings
           </button>
         </div>

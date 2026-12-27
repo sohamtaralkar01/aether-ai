@@ -1,0 +1,10 @@
+{
+  "name": "AETHER — Autonomous AI Operating Platform",
+  "short_name": "AETHER",
+  "description": "Secure, multi-LLM autonomous AI operating platform.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "orientation": "portrait-primary"
+}
