@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -8,10 +9,8 @@ from ..database import PasswordResetToken, User, get_session
 from ..schemas import (
     AuthResponse,
     LoginRequest,
-    LogoutRequest,
     PasswordResetConfirm,
     PasswordResetRequest,
-    RefreshRequest,
     RegisterRequest,
     UserOut,
 )
@@ -38,6 +37,24 @@ REFRESH_COOKIE_NAME = "aether_refresh"
 
 def _auth_rate_key(request: Request, action: str) -> str:
     return f"auth:{action}:{get_client_ip(request)}"
+
+
+def _verify_cookie_csrf(request: Request) -> None:
+    """Block cross-site CSRF on cookie-authenticated POST endpoints (/refresh, /logout)."""
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        referer = (request.headers.get("referer") or "").strip()
+        if referer:
+            parsed = urlparse(referer)
+            if parsed.scheme and parsed.netloc:
+                origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    allowed = {o.lower().rstrip("/") for o in settings.allowed_origins}
+    if settings.is_production:
+        if not origin or origin.lower() not in allowed:
+            raise HTTPException(status_code=403, detail="Cross-site request rejected.")
+    elif origin and allowed and origin.lower() not in allowed:
+        raise HTTPException(status_code=403, detail="Cross-site request rejected.")
 
 
 def _set_refresh_cookie(response: Response, raw_refresh: str) -> None:
@@ -108,7 +125,6 @@ async def register(
     _set_refresh_cookie(response, refresh_token)
     return AuthResponse(
         access_token=access_token,
-        refresh_token=refresh_token,
         user=UserOut(id=user.id, email=user.email, display_name=user.display_name, is_authenticated=True),
     )
 
@@ -144,23 +160,22 @@ async def login(
     _set_refresh_cookie(response, refresh_token)
     return AuthResponse(
         access_token=access_token,
-        refresh_token=refresh_token,
         user=UserOut(id=user.id, email=user.email, display_name=user.display_name, is_authenticated=True),
     )
 
 
 @router.post("/refresh", response_model=AuthResponse)
 async def refresh(
-    payload: RefreshRequest,
     request: Request,
     response: Response,
     session: AsyncSession = Depends(get_session),
     aether_refresh: str | None = Cookie(default=None),
 ):
     _check_bucket(_auth_rate_key(request, "refresh"), limit=30, window_seconds=60)
-    raw_refresh = (payload.refresh_token or aether_refresh or "").strip()
+    _verify_cookie_csrf(request)
+    raw_refresh = (aether_refresh or "").strip()
     if not raw_refresh:
-        raise HTTPException(status_code=401, detail="Refresh token required.")
+        raise HTTPException(status_code=401, detail="Refresh token cookie required.")
 
     user, new_access, new_refresh = await rotate_refresh_token(
         session, raw_refresh, user_agent=request.headers.get("user-agent")
@@ -170,19 +185,19 @@ async def refresh(
     _set_refresh_cookie(response, new_refresh)
     return AuthResponse(
         access_token=new_access,
-        refresh_token=new_refresh,
         user=UserOut(id=user.id, email=user.email, display_name=user.display_name, is_authenticated=True),
     )
 
 
 @router.post("/logout")
 async def logout(
-    payload: LogoutRequest,
+    request: Request,
     response: Response,
     session: AsyncSession = Depends(get_session),
     aether_refresh: str | None = Cookie(default=None),
 ):
-    raw_refresh = (payload.refresh_token or aether_refresh or "").strip()
+    _verify_cookie_csrf(request)
+    raw_refresh = (aether_refresh or "").strip()
     revoked = False
     if raw_refresh:
         revoked = await revoke_refresh_token(session, raw_refresh)

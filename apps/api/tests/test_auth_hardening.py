@@ -41,13 +41,26 @@ def test_refresh_reuse_revokes_all_user_sessions(monkeypatch):
         reg = client.post(
             "/api/v1/auth/register",
             json={"email": "reuse@example.com", "password": "strongpassword1", "display_name": "Reuse"},
-        ).json()
-        r1 = reg["refresh_token"]
-        # Normal rotation produces r2
-        r2 = client.post("/api/v1/auth/refresh", json={"refresh_token": r1}).json()["refresh_token"]
-        # Reusing revoked r1 triggers reuse detection and revokes r2 too
-        assert client.post("/api/v1/auth/refresh", json={"refresh_token": r1}).status_code == 401
-        assert client.post("/api/v1/auth/refresh", json={"refresh_token": r2}).status_code == 401
+        )
+        assert reg.status_code == 201
+        assert "refresh_token" not in reg.json()
+        r1 = reg.cookies.get("aether_refresh")
+        assert r1
+
+        # Normal cookie rotation produces r2
+        ref = client.post("/api/v1/auth/refresh")
+        assert ref.status_code == 200
+        assert "refresh_token" not in ref.json()
+        r2 = ref.cookies.get("aether_refresh")
+        assert r2 and r2 != r1
+
+        # Reusing revoked r1 cookie triggers reuse detection and revokes r2 too
+        client.cookies.clear()
+        client.cookies.set("aether_refresh", r1)
+        assert client.post("/api/v1/auth/refresh").status_code == 401
+        client.cookies.clear()
+        client.cookies.set("aether_refresh", r2)
+        assert client.post("/api/v1/auth/refresh").status_code == 401
 
 
 def test_login_per_email_rate_limit(monkeypatch):

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from ..config import settings
 from .crypto import decrypt_secret
 from .free_trial import FreeTrialExceeded, is_free_trial_eligible, reserve_free_trial_message
-from .providers import PROVIDER_CATALOG
+from .providers import PROVIDER_CATALOG, validate_provider_base_url
 
 
 class ModelUnavailable(RuntimeError):
@@ -138,6 +138,10 @@ async def _resolve_user_byok_credentials(user_id: str, provider_id: str) -> _Byo
         raise ModelUnavailable(
             f"No base URL configured for provider '{provider_id}'. Update it in Model Hub."
         )
+    try:
+        base_url = validate_provider_base_url(base_url, allow_local=False)
+    except ValueError as exc:
+        raise ModelUnavailable(f"Provider base URL blocked for security: {exc}") from exc
 
     return _ByokCredentials(
         provider=provider_id,
@@ -240,7 +244,7 @@ async def _call_openai_compatible(
     }
     started = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
+        async with httpx.AsyncClient(timeout=settings.request_timeout_seconds, follow_redirects=False) as client:
             response = await client.post(
                 f"{base_url.rstrip('/')}/chat/completions",
                 headers=headers,
@@ -322,7 +326,7 @@ async def _call_anthropic(
     }
     started = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
+        async with httpx.AsyncClient(timeout=settings.request_timeout_seconds, follow_redirects=False) as client:
             response = await client.post(
                 f"{base_url.rstrip('/')}/v1/messages",
                 headers=headers,

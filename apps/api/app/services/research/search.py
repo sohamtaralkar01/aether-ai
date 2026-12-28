@@ -91,7 +91,7 @@ async def _search_tavily(query: str, max_results: int) -> list[SearchHit]:
 
 async def _search_duckduckgo(query: str, max_results: int) -> list[SearchHit]:
     headers = {"User-Agent": "AETHER-Research-Client/0.4 (+https://localhost)"}
-    async with httpx.AsyncClient(timeout=settings.research_search_timeout_seconds, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=settings.research_search_timeout_seconds, follow_redirects=False) as client:
         response = await client.get(
             "https://html.duckduckgo.com/html/",
             params={"q": query},

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { apiFetchWithAuth, clearAccessToken, getAccessToken, refreshAccessToken, setAccessToken } from "./lib/authToken";
 import {
   Activity,
   AlertCircle,
@@ -260,7 +261,11 @@ type IntegrationItem = {
   description: string;
 };
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+// Same-origin relative path proxies REST calls through Next.js rewrites so the
+// HttpOnly refresh cookie is first-party. Direct backend origin is kept only for
+// WebSockets and long-lived SSE streams (Next.js rewrites do not proxy WebSockets).
+const API = "";
+const BACKEND_ORIGIN = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
 const VIEW_LABELS: Record<View, string> = {
   dashboard: "Dashboard",
@@ -409,29 +414,11 @@ export default function Home() {
   const [integrations, setIntegrations] = useState<IntegrationItem[]>([]);
 
   const apiFetch = useCallback(async (path: string, init: RequestInit = {}, allowRefresh = true): Promise<Response> => {
-    const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") : null;
-    const headers = new Headers(init.headers || {});
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-    const res = await fetch(`${API}${path}`, { ...init, headers, credentials: "include" });
-    if (res.status === 401 && allowRefresh && typeof window !== "undefined") {
-      const refreshRes = await fetch(`${API}/api/v1/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ refresh_token: localStorage.getItem("aether_refresh") || undefined }),
-      });
-      if (refreshRes.ok) {
-        const refreshed = await refreshRes.json();
-        localStorage.setItem("aether_token", refreshed.access_token);
-        if (refreshed.refresh_token) localStorage.setItem("aether_refresh", refreshed.refresh_token);
-        setCurrentUser(refreshed.user);
-        return apiFetch(path, init, false);
-      }
-      localStorage.removeItem("aether_token");
-      localStorage.removeItem("aether_refresh");
-      setCurrentUser(null);
-    }
-    return res;
+    return apiFetchWithAuth(path, init, {
+      apiBase: API,
+      allowRefresh,
+      onUser: (user) => setCurrentUser(user),
+    });
   }, []);
 
   const loadModels = useCallback(async () => {
@@ -603,19 +590,25 @@ export default function Home() {
 
   const loadMe = useCallback(async () => {
     try {
-      const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") : null;
-      if (!token) {
-        setCurrentUser(null);
-        return;
+      if (!getAccessToken()) {
+        // Restore session silently from the first-party HttpOnly refresh cookie.
+        const refreshed = await refreshAccessToken(API);
+        if (!refreshed) {
+          setCurrentUser(null);
+          return;
+        }
+        setCurrentUser(refreshed.user);
       }
       const res = await apiFetch("/api/v1/auth/me");
       if (res.ok) {
         const user: AuthUser = await res.json();
         setCurrentUser(user.is_authenticated ? user : null);
       } else {
+        clearAccessToken();
         setCurrentUser(null);
       }
     } catch {
+      clearAccessToken();
       setCurrentUser(null);
     } finally {
       setAuthChecked(true);
@@ -1020,8 +1013,7 @@ export default function Home() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Authentication failed.");
-      localStorage.setItem("aether_token", data.access_token);
-      if (data.refresh_token) localStorage.setItem("aether_refresh", data.refresh_token);
+      setAccessToken(data.access_token);
       setCurrentUser(data.user);
       setAuthPassword("");
     } catch (err) {
@@ -1035,15 +1027,12 @@ export default function Home() {
     try {
       await fetch(`${API}/api/v1/auth/logout`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ refresh_token: localStorage.getItem("aether_refresh") || undefined }),
       });
     } catch {
       /* Clear local credentials regardless */
     }
-    localStorage.removeItem("aether_token");
-    localStorage.removeItem("aether_refresh");
+    clearAccessToken();
     setCurrentUser(null);
     setWorkspaces([]);
     setConversations([]);
@@ -1382,7 +1371,7 @@ export default function Home() {
           </motion.div>
         )}
 
-        {view === "talk" && <VoicePanel apiBase={API} apiFetch={apiFetch} />}
+        {view === "talk" && <VoicePanel apiBase={BACKEND_ORIGIN} apiFetch={apiFetch} />}
 
         {view === "chat" && (
           <div className="chat-area">
