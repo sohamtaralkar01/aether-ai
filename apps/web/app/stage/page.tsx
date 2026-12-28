@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { apiFetchWithAuth, getAccessToken, refreshAccessToken } from "../lib/authToken";
 import AetherStageShell, {
   CoreState,
   StageCitation,
@@ -17,7 +18,8 @@ import {
   finalizeAgentNodes,
 } from "../components/agentTypes";
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+// Same-origin REST calls are proxied via Next.js rewrites so the HttpOnly cookie is first-party.
+const API = "";
 
 function isAgentCommand(text: string): string | null {
   const prefixes = ["agent:", "task:", "research:", "एजेंट:", "काम:"];
@@ -108,10 +110,7 @@ export default function StagePage() {
   }, []);
 
   const apiFetch = useCallback((path: string, init: RequestInit = {}) => {
-    const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") : null;
-    const headers = new Headers(init.headers || {});
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-    return fetch(`${API}${path}`, { ...init, headers, credentials: "include" });
+    return apiFetchWithAuth(path, init, { apiBase: API });
   }, []);
 
   const streamAgentTask = useCallback(
@@ -187,38 +186,48 @@ export default function StagePage() {
     [apiFetch, stopStream]
   );
 
-  // Load real models + latest persisted agent task (if signed in).
+  // Restore session from first-party HttpOnly cookie on direct /stage load, then load data.
   useEffect(() => {
-    apiFetch("/api/v1/models")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.models) {
+    let cancelled = false;
+    const bootstrap = async () => {
+      if (!getAccessToken()) {
+        await refreshAccessToken(API);
+      }
+      if (cancelled) return;
+      apiFetch("/api/v1/models")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (cancelled || !data?.models) return;
           setModels(data.models.map((m: { id: string; name: string }) => ({ id: m.id, name: m.name })));
           setSelectedModel(data.default_model || data.models[0]?.id || "");
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
 
-    apiFetch("/api/v1/agents/tasks")
-      .then((r) => (r.ok ? r.json() : []))
-      .then((tasks: { id: string; goal: string; model: string; status: string }[]) => {
-        if (!Array.isArray(tasks) || tasks.length === 0) return;
-        const latest = tasks[0];
-        if (latest.status === "queued" || latest.status === "running") {
-          streamAgentTask(latest.id, latest.goal, latest.model);
-          return;
-        }
-        apiFetch(`/api/v1/agents/tasks/${latest.id}/events`)
-          .then((r) => (r.ok ? r.json() : []))
-          .then((evs: RawAgentEvent[]) => {
-            if (!Array.isArray(evs) || evs.length === 0) return;
-            let next = createInitialAgentNodes();
-            for (const e of evs) next = applyAgentEvent(next, e, latest.goal, latest.model, false);
-            setAgents(finalizeAgentNodes(next, latest.status));
-          })
-          .catch(() => {});
-      })
-      .catch(() => {});
+      apiFetch("/api/v1/agents/tasks")
+        .then((r) => (r.ok ? r.json() : []))
+        .then((tasks: { id: string; goal: string; model: string; status: string }[]) => {
+          if (cancelled || !Array.isArray(tasks) || tasks.length === 0) return;
+          const latest = tasks[0];
+          if (latest.status === "queued" || latest.status === "running") {
+            streamAgentTask(latest.id, latest.goal, latest.model);
+            return;
+          }
+          apiFetch(`/api/v1/agents/tasks/${latest.id}/events`)
+            .then((r) => (r.ok ? r.json() : []))
+            .then((evs: RawAgentEvent[]) => {
+              if (cancelled || !Array.isArray(evs) || evs.length === 0) return;
+              let next = createInitialAgentNodes();
+              for (const e of evs) next = applyAgentEvent(next, e, latest.goal, latest.model, false);
+              setAgents(finalizeAgentNodes(next, latest.status));
+            })
+            .catch(() => {});
+        })
+        .catch(() => {});
+    };
+    void bootstrap();
+    return () => {
+      cancelled = true;
+    };
   }, [apiFetch, streamAgentTask]);
 
   async function handleSendText(text: string) {

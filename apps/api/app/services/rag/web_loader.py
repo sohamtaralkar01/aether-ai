@@ -1,8 +1,11 @@
 from html.parser import HTMLParser
-import ipaddress
-import socket
 from urllib.parse import urlparse
 import httpx
+from ..providers import (
+    build_pinned_request,
+    resolve_and_validate_public_host,
+    resolve_and_validate_public_host_async,
+)
 from .extractor import ExtractedSegment, ExtractionError, _clean_text
 
 
@@ -34,30 +37,34 @@ def validate_public_url(raw_url: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ExtractionError("URL must start with http:// or https://.")
-    host = parsed.hostname.lower()
-    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
-        raise ExtractionError("Private or localhost URLs are blocked for security.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ExtractionError("URL must not include embedded credentials.")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as exc:
-        raise ExtractionError("Could not resolve host for the provided URL.") from exc
-    for info in infos:
-        ip_str = info[4][0]
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            continue
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            raise ExtractionError("Private network addresses are blocked for security.")
+        resolve_and_validate_public_host(parsed.hostname, port)
+    except ValueError as exc:
+        raise ExtractionError(str(exc)) from exc
     return url
 
 
 async def fetch_webpage_segments(raw_url: str, *, timeout: float = 12.0) -> tuple[str, list[ExtractedSegment]]:
-    safe_url = validate_public_url(raw_url)
-    headers = {"User-Agent": "AetherAI-RAG/1.0"}
+    safe_url = raw_url.strip()
+    parsed = urlparse(safe_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ExtractionError("URL must start with http:// or https://.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ExtractionError("URL must not include embedded credentials.")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        validated_ips = await resolve_and_validate_public_host_async(parsed.hostname, port)
+    except ValueError as exc:
+        raise ExtractionError(str(exc)) from exc
+
+    pinned_url, pin_headers, extensions = build_pinned_request(safe_url, validated_ips)
+    headers = {"User-Agent": "AetherAI-RAG/1.0", **pin_headers}
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-            res = await client.get(safe_url, headers=headers)
+            res = await client.get(pinned_url, headers=headers, extensions=extensions or None)
             res.raise_for_status()
             html = res.text[:2_000_000]
     except httpx.HTTPError as exc:

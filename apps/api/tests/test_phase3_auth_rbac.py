@@ -17,23 +17,29 @@ def test_refresh_rotation_and_logout_revocation(monkeypatch):
             json={"email": "rotate@example.com", "password": "strongpassword1", "display_name": "Rotator"},
         )
         assert reg.status_code == 201
-        refresh_1 = reg.json()["refresh_token"]
+        assert "refresh_token" not in reg.json()
+        refresh_1 = reg.cookies.get("aether_refresh")
         assert refresh_1
 
-        # Rotate refresh token
-        ref = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_1})
+        # Rotate refresh token via HttpOnly cookie
+        ref = client.post("/api/v1/auth/refresh")
         assert ref.status_code == 200
-        refresh_2 = ref.json()["refresh_token"]
+        assert "refresh_token" not in ref.json()
+        refresh_2 = ref.cookies.get("aether_refresh")
         assert refresh_2 and refresh_2 != refresh_1
 
-        # Logout revokes current refresh token
-        out = client.post("/api/v1/auth/logout", json={"refresh_token": refresh_2})
+        # Logout revokes current refresh token cookie
+        out = client.post("/api/v1/auth/logout")
         assert out.status_code == 200
         assert out.json()["session_revoked"] is True
 
         # Old and logged-out refresh tokens must both fail
-        assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_1}).status_code == 401
-        assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_2}).status_code == 401
+        client.cookies.clear()
+        client.cookies.set("aether_refresh", refresh_1)
+        assert client.post("/api/v1/auth/refresh").status_code == 401
+        client.cookies.clear()
+        client.cookies.set("aether_refresh", refresh_2)
+        assert client.post("/api/v1/auth/refresh").status_code == 401
 
 
 @pytest.mark.anyio

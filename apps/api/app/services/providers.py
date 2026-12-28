@@ -1,9 +1,113 @@
+import asyncio
 import ipaddress
+import socket
 import time
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 import httpx
 from ..config import settings
+
+_BLOCKED_HOSTNAMES = frozenset({
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "0.0.0.0",
+    "metadata.google.internal",
+    "metadata.goog",
+})
+_BLOCKED_NETWORKS = (
+    ipaddress.ip_network("100.64.0.0/10"),     # CGNAT / Alibaba metadata
+    ipaddress.ip_network("169.254.0.0/16"),    # IPv4 link-local / AWS/Azure/GCP metadata
+    ipaddress.ip_network("fd00:ec2::254/128"), # AWS IPv6 IMDS
+)
+
+
+def is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if an IP address is private, loopback, link-local, reserved, multicast, unspecified, or metadata."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    ):
+        return True
+    return any(ip_obj in net for net in _BLOCKED_NETWORKS)
+
+
+def resolve_and_validate_public_host(hostname: str, port: int | None = None) -> list[str]:
+    """Resolve hostname and verify EVERY returned IPv4/IPv6 address is publicly routable."""
+    host = hostname.strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("Hostname is required.")
+    if host in _BLOCKED_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
+        raise ValueError(f"Host '{host}' is blocked for security.")
+
+    # Handle IP literal directly (strip IPv6 brackets if present).
+    ip_candidate = host.strip("[]")
+    try:
+        ip_obj = ipaddress.ip_address(ip_candidate)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if is_blocked_ip(ip_obj):
+            raise ValueError(f"IP address '{ip_obj}' is blocked for security.")
+        return [str(ip_obj)]
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve host '{host}'.") from exc
+
+    validated_ips: list[str] = []
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            resolved = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if is_blocked_ip(resolved):
+            raise ValueError(f"Resolved IP address '{resolved}' for host '{host}' is blocked for security.")
+        if ip_str not in validated_ips:
+            validated_ips.append(ip_str)
+
+    if not validated_ips:
+        raise ValueError(f"No valid public IP addresses resolved for host '{host}'.")
+    return validated_ips
+
+
+async def resolve_and_validate_public_host_async(hostname: str, port: int | None = None) -> list[str]:
+    """Run DNS validation off the event loop so slow/stalled lookups cannot block FastAPI."""
+    return await asyncio.to_thread(resolve_and_validate_public_host, hostname, port)
+
+
+def build_pinned_request(url: str, validated_ips: list[str]) -> tuple[str, dict[str, str], dict]:
+    """Rewrite a validated URL to pin the socket connection to `validated_ips[0]`.
+
+    Returns (pinned_url, extra_headers, httpx_extensions) preserving Host and TLS SNI
+    so DNS rebinding cannot redirect the actual connection to a private/metadata IP.
+    """
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    pinned_ip = validated_ips[0]
+    ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+
+    default_port = 443 if parsed.scheme == "https" else 80
+    if parsed.port and parsed.port != default_port:
+        netloc = f"{ip_host}:{parsed.port}"
+        host_header = f"{host}:{parsed.port}"
+    else:
+        netloc = ip_host
+        host_header = host
+
+    pinned_url = urlunparse(parsed._replace(netloc=netloc))
+    headers = {"Host": host_header}
+    extensions = {"sni_hostname": host} if parsed.scheme == "https" else {}
+    return pinned_url, headers, extensions
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,24 +226,34 @@ PROVIDER_CATALOG: dict[str, ProviderSpec] = {
 }
 
 
-def validate_provider_base_url(raw_url: str, *, allow_local: bool = False) -> str:
+def validate_provider_base_url(
+    raw_url: str,
+    *,
+    allow_local: bool = False,
+    resolve_dns: bool = True,
+) -> str:
     url = raw_url.strip().rstrip("/")
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("Base URL must be a valid http:// or https:// URL.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Base URL must not include embedded credentials.")
     if not allow_local and settings.is_production:
         if parsed.scheme != "https":
             raise ValueError("Production provider endpoints must use HTTPS.")
-        host = parsed.hostname.lower()
-        if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
-            raise ValueError("Localhost/loopback URLs are blocked in production.")
-        try:
-            ip = ipaddress.ip_address(host)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_metadata if hasattr(ip, "is_metadata") else False:
-                raise ValueError("Private network IP addresses are blocked in production.")
-        except ValueError as exc:
-            if "blocked" in str(exc):
-                raise
+        host = parsed.hostname.lower().rstrip(".")
+        if host in _BLOCKED_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
+            raise ValueError("Localhost/loopback or metadata URLs are blocked in production.")
+        if resolve_dns:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            resolve_and_validate_public_host(host, port)
+        else:
+            try:
+                ip_obj = ipaddress.ip_address(host.strip("[]"))
+            except ValueError:
+                ip_obj = None
+            if ip_obj is not None and is_blocked_ip(ip_obj):
+                raise ValueError("Private, loopback, link-local, or reserved IP addresses are blocked in production.")
     return url
 
 
@@ -153,19 +267,43 @@ async def test_provider_connection(
     if not spec:
         return False, 0, [], f"Unknown provider '{provider_id}'."
 
+    allow_local = provider_id == "ollama" and not settings.is_production
+    try:
+        # Re-validate off the event loop right before connecting to prevent stale/rebound DNS.
+        safe_url = validate_provider_base_url(base_url, allow_local=allow_local, resolve_dns=False)
+        parsed = urlparse(safe_url)
+        pinned_ips: list[str] | None = None
+        if not allow_local and settings.is_production:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            pinned_ips = await resolve_and_validate_public_host_async(parsed.hostname or "", port)
+    except ValueError as exc:
+        return False, 0, [], str(exc)
+
+    def _target(path: str, headers: dict[str, str] | None = None) -> tuple[str, dict[str, str], dict]:
+        full = f"{safe_url}{path}"
+        if pinned_ips:
+            pinned_url, pin_headers, extensions = build_pinned_request(full, pinned_ips)
+            merged = {**(headers or {}), **pin_headers}
+            return pinned_url, merged, extensions
+        return full, dict(headers or {}), {}
+
     started = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             if spec.protocol == "ollama":
-                res = await client.get(f"{base_url.rstrip('/')}/api/tags")
+                req_url, req_headers, req_ext = _target("/api/tags")
+                res = await client.get(req_url, headers=req_headers or None, extensions=req_ext or None)
                 res.raise_for_status()
                 models = [m.get("name", "") for m in res.json().get("models", []) if m.get("name")]
             elif spec.protocol == "anthropic":
-                headers = {
-                    "x-api-key": api_key or "",
-                    "anthropic-version": "2023-06-01",
-                }
-                res = await client.get(f"{base_url.rstrip('/')}/v1/models", headers=headers)
+                req_url, req_headers, req_ext = _target(
+                    "/v1/models",
+                    {
+                        "x-api-key": api_key or "",
+                        "anthropic-version": "2023-06-01",
+                    },
+                )
+                res = await client.get(req_url, headers=req_headers, extensions=req_ext or None)
                 res.raise_for_status()
                 models = [m.get("id", "") for m in res.json().get("data", []) if m.get("id")]
             elif spec.protocol == "sarvam":
@@ -175,8 +313,11 @@ async def test_provider_connection(
                 latency_ms = int((time.perf_counter() - started) * 1000)
                 return True, latency_ms, list(spec.sample_models), None
             else:
-                headers = {"Authorization": f"Bearer {api_key or ''}"}
-                res = await client.get(f"{base_url.rstrip('/')}/models", headers=headers)
+                req_url, req_headers, req_ext = _target(
+                    "/models",
+                    {"Authorization": f"Bearer {api_key or ''}"},
+                )
+                res = await client.get(req_url, headers=req_headers, extensions=req_ext or None)
                 res.raise_for_status()
                 data = res.json()
                 models = [m.get("id", "") for m in (data.get("data") or []) if m.get("id")]

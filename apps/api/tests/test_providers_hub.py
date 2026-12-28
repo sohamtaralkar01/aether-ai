@@ -21,7 +21,9 @@ def test_ssrf_blocks_localhost_in_production(monkeypatch):
         validate_provider_base_url("http://127.0.0.1:11434", allow_local=False)
     with pytest.raises(ValueError):
         validate_provider_base_url("http://api.openai.com/v1", allow_local=False)
-    assert validate_provider_base_url("https://api.openai.com/v1", allow_local=False) == "https://api.openai.com/v1"
+    fake_public = [(2, 1, 6, "", ("93.184.216.34", 443))]
+    with patch("app.services.providers.socket.getaddrinfo", return_value=fake_public):
+        assert validate_provider_base_url("https://api.openai.com/v1", allow_local=False) == "https://api.openai.com/v1"
 
 
 def test_provider_hub_crud_isolation_and_no_key_leak(monkeypatch):

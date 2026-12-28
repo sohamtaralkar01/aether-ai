@@ -305,17 +305,16 @@ class UserOut(BaseModel):
 
 class AuthResponse(BaseModel):
     access_token: str
-    refresh_token: str | None = None
     token_type: str = "bearer"
     user: UserOut
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str | None = None
+    pass
 
 
 class LogoutRequest(BaseModel):
-    refresh_token: str | None = None
+    pass
 
 
 class PasswordResetRequest(BaseModel):

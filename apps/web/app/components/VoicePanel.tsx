@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Hand, Mic, MicOff, Radio, Send, Square } from "lucide-react";
+import { getAccessToken } from "../lib/authToken";
 
 export type VoiceState = "idle" | "listening" | "thinking" | "speaking";
 export type VoiceMode = "push_to_talk" | "hands_free";
@@ -136,7 +137,7 @@ export default function VoicePanel({
       sseAbortRef.current?.abort();
       const ctrl = new AbortController();
       sseAbortRef.current = ctrl;
-      const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") || "" : "";
+      const token = getAccessToken() || "";
       fetch(`${apiBase}/api/v1/agents/tasks/${task.id}/stream`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         signal: ctrl.signal,
@@ -313,7 +314,7 @@ export default function VoicePanel({
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return wsRef.current;
     setError("");
     const wsBase = apiBase.replace(/^http/, "ws");
-    const token = typeof window !== "undefined" ? localStorage.getItem("aether_token") || "" : "";
+    const token = getAccessToken() || "";
     const ws = new WebSocket(`${wsBase}/api/v1/voice/live?token=${encodeURIComponent(token)}`);
     wsRef.current = ws;
 

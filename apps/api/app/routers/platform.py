@@ -43,8 +43,20 @@ async def get_knowledge_graph(
         )
     )
     node_ids = {n.id for n in nodes}
-    all_edges = list(await session.scalars(select(KnowledgeRelation).limit(200)))
-    edges = [e for e in all_edges if e.source_entity_id in node_ids and e.target_entity_id in node_ids]
+    edges = (
+        list(
+            await session.scalars(
+                select(KnowledgeRelation)
+                .where(
+                    KnowledgeRelation.source_entity_id.in_(node_ids),
+                    KnowledgeRelation.target_entity_id.in_(node_ids),
+                )
+                .limit(200)
+            )
+        )
+        if node_ids
+        else []
+    )
     return KnowledgeGraphOut(nodes=nodes, edges=edges)
 
 
