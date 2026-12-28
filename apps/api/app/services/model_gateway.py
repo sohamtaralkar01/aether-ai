@@ -109,11 +109,13 @@ async def _resolve_user_byok_credentials(user_id: str, provider_id: str) -> _Byo
 
     async with database.SessionLocal() as session:
         row = await session.scalar(
-            select(database.ProviderConfig).where(
+            select(database.ProviderConfig)
+            .where(
                 database.ProviderConfig.user_id == user_id,
                 database.ProviderConfig.provider == provider_id,
                 database.ProviderConfig.enabled == 1,
             )
+            .order_by(database.ProviderConfig.created_at.desc())
         )
 
     if row is None or not row.api_key_encrypted:

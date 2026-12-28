@@ -147,6 +147,18 @@ async def create_provider_config(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    existing_provider = await session.scalar(
+        select(ProviderConfig.id).where(
+            ProviderConfig.user_id == user.id,
+            ProviderConfig.provider == provider_id,
+        )
+    )
+    if existing_provider is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A configuration for provider '{provider_id}' already exists. Delete it first to replace.",
+        )
+
     encrypted_key = encrypt_secret(payload.api_key.strip()) if payload.api_key and payload.api_key.strip() else None
     masked = mask_secret(payload.api_key.strip()) if payload.api_key and payload.api_key.strip() else None
 
