@@ -44,6 +44,19 @@ export function clearAccessToken(): void {
   purgeLegacyStorage();
 }
 
+/** Safely parse a fetch Response body as JSON without throwing Safari's cryptic SyntaxError on HTML/text errors. */
+export async function safeReadJson<T = Record<string, unknown>>(
+  res: Response
+): Promise<{ data: T | null; rawText: string }> {
+  const rawText = await res.text();
+  if (!rawText) return { data: null, rawText: "" };
+  try {
+    return { data: JSON.parse(rawText) as T, rawText };
+  } catch {
+    return { data: null, rawText };
+  }
+}
+
 /** Single-flight session refresh using the HttpOnly refresh cookie.
  * Concurrent callers share the exact same in-flight POST /api/v1/auth/refresh promise.
  */

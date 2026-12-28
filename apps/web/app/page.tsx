@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { apiFetchWithAuth, clearAccessToken, getAccessToken, refreshAccessToken, setAccessToken } from "./lib/authToken";
+import { apiFetchWithAuth, clearAccessToken, getAccessToken, refreshAccessToken, safeReadJson, setAccessToken } from "./lib/authToken";
 import {
   Activity,
   AlertCircle,
@@ -266,7 +266,7 @@ type IntegrationItem = {
 // HttpOnly refresh cookie is first-party. Direct backend origin is kept only for
 // WebSockets and long-lived SSE streams (Next.js rewrites do not proxy WebSockets).
 const API = "";
-const BACKEND_ORIGIN = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const BACKEND_ORIGIN = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").trim().replace(/\/$/, "");
 
 const VIEW_LABELS: Record<View, string> = {
   dashboard: "Dashboard",
@@ -718,10 +718,19 @@ export default function Home() {
           model: selectedModel || undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "The request failed.");
+      const { data, rawText } = await safeReadJson<{
+        detail?: string;
+        conversation_id?: string;
+        message?: { id: string; content: string };
+      }>(res);
+      if (!res.ok || !data?.message || !data?.conversation_id) {
+        throw new Error(
+          data?.detail ||
+            (rawText ? rawText.slice(0, 180) : `The request failed (HTTP ${res.status}).`)
+        );
+      }
       setConversationId(data.conversation_id);
-      setMessages((prev) => [...prev, { id: data.message.id, role: "assistant", content: data.message.content }]);
+      setMessages((prev) => [...prev, { id: data.message!.id, role: "assistant", content: data.message!.content }]);
       await Promise.all([loadConversations(), loadTrialStatus()]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not reach AETHER API.");

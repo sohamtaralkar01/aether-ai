@@ -253,7 +253,14 @@ export default function VoicePanel({
     if (ctx.state === "suspended") {
       ctx.resume().catch(() => {});
     }
-    const binary = atob(base64);
+    let binary = "";
+    try {
+      const normalized = base64.trim().replace(/-/g, "+").replace(/_/g, "/");
+      const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), "=");
+      binary = atob(padded);
+    } catch {
+      return;
+    }
     const len = binary.length;
     const buf = new ArrayBuffer(len);
     const bytes = new Uint8Array(buf);
@@ -323,11 +330,25 @@ export default function VoicePanel({
   const ensureConnected = useCallback(async (): Promise<WebSocket | null> => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return wsRef.current;
     setError("");
-    const wsBase = apiBase.replace(/^http/, "ws");
+    const cleanBase = apiBase.trim().replace(/\/$/, "");
+    if (!/^https?:\/\//i.test(cleanBase)) {
+      setError("Voice WebSocket URL is misconfigured on this deployment.");
+      setVoiceState("idle");
+      return null;
+    }
+    const wsBase = cleanBase.replace(/^http/i, "ws");
     const token = getAccessToken() || "";
-    const ws = new WebSocket(
-      `${wsBase}/api/v1/voice/live?token=${encodeURIComponent(token)}&language=${encodeURIComponent(selectedLanguage)}`
-    );
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(
+        `${wsBase}/api/v1/voice/live?token=${encodeURIComponent(token)}&language=${encodeURIComponent(selectedLanguage)}`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? `Voice connection failed: ${err.message}` : "Invalid voice WebSocket URL.");
+      setConnected(false);
+      setVoiceState("idle");
+      return null;
+    }
     wsRef.current = ws;
 
     return new Promise((resolve) => {

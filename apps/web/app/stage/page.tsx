@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetchWithAuth, getAccessToken, refreshAccessToken } from "../lib/authToken";
+import { apiFetchWithAuth, getAccessToken, refreshAccessToken, safeReadJson } from "../lib/authToken";
 import AetherStageShell, {
   CoreState,
   StageCitation,
@@ -249,8 +249,18 @@ export default function StagePage() {
           router.push("/");
           return;
         }
-        const task = await res.json();
-        if (!res.ok) throw new Error(task.detail || "Failed to start agent task.");
+        const { data: task, rawText } = await safeReadJson<{
+          id: string;
+          goal: string;
+          model: string;
+          detail?: string;
+        }>(res);
+        if (!res.ok || !task?.id) {
+          throw new Error(
+            task?.detail ||
+              (rawText ? rawText.slice(0, 180) : `Failed to start agent task (HTTP ${res.status}).`)
+          );
+        }
         setTranscript((prev) => [
           ...prev,
           { id: task.id, role: "assistant", text: `Started agent task: ${task.goal}` },
@@ -277,15 +287,24 @@ export default function StagePage() {
         router.push("/");
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Request failed.");
+      const { data, rawText } = await safeReadJson<{
+        detail?: string;
+        model?: string;
+        message?: { id: string; content: string };
+      }>(res);
+      if (!res.ok || !data?.message) {
+        throw new Error(
+          data?.detail ||
+            (rawText ? rawText.slice(0, 180) : `Request failed (HTTP ${res.status}).`)
+        );
+      }
       setCoreState("speaking");
       setAudioLevel(0.5);
       setTranscript((prev) => [
         ...prev,
-        { id: data.message.id, role: "assistant", text: data.message.content },
+        { id: data.message!.id, role: "assistant", text: data.message!.content },
       ]);
-      setStatusLabel(`Replied via ${data.model}`);
+      setStatusLabel(`Replied via ${data.model || selectedModel || "model"}`);
       setTimeout(() => {
         setCoreState("idle");
         setAudioLevel(0);
