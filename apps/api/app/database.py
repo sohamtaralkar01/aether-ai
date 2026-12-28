@@ -99,7 +99,7 @@ class AuditLog(Base):
 
 class ProviderConfig(Base):
     __tablename__ = "provider_configs"
-    __table_args__ = (Index("ix_provider_configs_user_provider", "user_id", "provider"),)
+    __table_args__ = (Index("ix_provider_configs_user_provider", "user_id", "provider", unique=True),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
