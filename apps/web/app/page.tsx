@@ -93,6 +93,7 @@ type AgentEvent = {
   agent_name: string;
   event_type: string;
   summary: string;
+  payload_json?: string | null;
   duration_ms: number | null;
   created_at: string;
 };
@@ -1589,15 +1590,30 @@ export default function Home() {
                     <div className="section-block">
                       <div className="section-label">Timeline ({taskEvents.length} events)</div>
                       <div className="timeline">
-                        {taskEvents.map((ev) => (
-                          <div key={ev.id} className="timeline-row">
-                            <span className="agent-chip">{ev.agent_name}</span>
-                            <div className="timeline-body">
-                              <span>{ev.summary}</span>
-                              {ev.duration_ms !== null && <small>{(ev.duration_ms / 1000).toFixed(2)}s</small>}
+                        {taskEvents.map((ev) => {
+                          let toolMeta: { tool?: string; query?: string; citations?: string[] } | null = null;
+                          if (ev.event_type === "tool" && ev.payload_json) {
+                            try {
+                              toolMeta = JSON.parse(ev.payload_json);
+                            } catch {
+                              toolMeta = null;
+                            }
+                          }
+                          return (
+                            <div key={ev.id} className="timeline-row">
+                              <span className="agent-chip">
+                                {ev.event_type === "tool" && toolMeta?.tool ? toolMeta.tool : ev.agent_name}
+                              </span>
+                              <div className="timeline-body">
+                                <span>{ev.summary}</span>
+                                {toolMeta?.citations && toolMeta.citations.length > 0 && (
+                                  <small>Sources: {toolMeta.citations.slice(0, 4).join(" · ")}</small>
+                                )}
+                                {ev.duration_ms !== null && <small>{(ev.duration_ms / 1000).toFixed(2)}s</small>}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
 

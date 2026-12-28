@@ -47,6 +47,8 @@ class Settings(BaseSettings):
 
     # Agent safety & execution budget (tuned for 16 GB Apple Silicon)
     default_max_agent_iterations: int = 6
+    default_max_agent_tool_calls: int = 3
+    agent_tool_timeout_seconds: float = 15.0
     agent_max_execution_seconds: float = 180
 
     # Security / Auth / Rate Limiting / CORS
