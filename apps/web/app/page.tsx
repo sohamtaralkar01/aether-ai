@@ -1227,10 +1227,6 @@ export default function Home() {
           </div>
 
           <div className="top-actions">
-            <span className="provider-chip hide-md" title="Local Ollama Qwen status (local development only)">
-              <span className={`status-dot ${qwenOnline ? "online" : "warn"}`} />
-              Qwen
-            </span>
             {runningTasksCount > 0 && (
               <span className="provider-chip">
                 <span className="status-dot warn" />
