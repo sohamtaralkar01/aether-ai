@@ -7,13 +7,22 @@ import { getAccessToken } from "../lib/authToken";
 export type VoiceState = "idle" | "listening" | "thinking" | "speaking";
 export type VoiceMode = "push_to_talk" | "hands_free";
 
+type VoiceLanguage = {
+  code: string;
+  name: string;
+  native_name: string;
+};
+
 type VoiceConfig = {
   provider: string;
   model: string;
   configured: boolean;
   barge_in?: boolean;
   ttfa_target_ms?: number;
+  language_mode?: string;
+  language_count?: number;
   languages: string[];
+  supported_languages?: VoiceLanguage[];
   modes: string[];
   sample_rate_in: number;
   sample_rate_out: number;
@@ -82,6 +91,7 @@ export default function VoicePanel({
   const [agentStatus, setAgentStatus] = useState<string>("");
   const [pendingApprovalGoal, setPendingApprovalGoal] = useState<string | null>(null);
   const [spokenUpdates, setSpokenUpdates] = useState(true);
+  const [selectedLanguage, setSelectedLanguage] = useState("auto");
   const sseAbortRef = useRef<AbortController | null>(null);
 
   const speakBrief = useCallback(
@@ -315,7 +325,9 @@ export default function VoicePanel({
     setError("");
     const wsBase = apiBase.replace(/^http/, "ws");
     const token = getAccessToken() || "";
-    const ws = new WebSocket(`${wsBase}/api/v1/voice/live?token=${encodeURIComponent(token)}`);
+    const ws = new WebSocket(
+      `${wsBase}/api/v1/voice/live?token=${encodeURIComponent(token)}&language=${encodeURIComponent(selectedLanguage)}`
+    );
     wsRef.current = ws;
 
     return new Promise((resolve) => {
@@ -368,7 +380,7 @@ export default function VoicePanel({
         setAudioLevel(0);
       };
     });
-  }, [apiBase, playPcm24k, speakBrief, stopPlayback]);
+  }, [apiBase, playPcm24k, selectedLanguage, speakBrief, stopPlayback]);
 
   async function startMic(handsFree: boolean) {
     if (startingMicRef.current || micActiveRef.current) return;
@@ -655,8 +667,41 @@ export default function VoicePanel({
             </button>
           )}
 
+          <div style={{ marginBottom: 12 }}>
+            <label htmlFor="voice-lang-select" className="section-label" style={{ display: "block", marginBottom: 6 }}>
+              Voice Language ({config?.language_count ?? 100} supported)
+            </label>
+            <select
+              id="voice-lang-select"
+              className="model-select"
+              style={{
+                width: "100%",
+                maxWidth: "100%",
+                padding: "8px 10px",
+                borderRadius: 8,
+                border: "1px solid var(--border)",
+                background: "var(--surface-2)",
+              }}
+              value={selectedLanguage}
+              onChange={(e) => {
+                setSelectedLanguage(e.target.value);
+                if (connected) disconnect();
+              }}
+            >
+              {(config?.supported_languages || [{ code: "auto", name: "Auto-detect (100 languages)", native_name: "Auto" }]).map(
+                (lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.name}
+                    {lang.code !== "auto" && lang.native_name !== lang.name ? ` — ${lang.native_name}` : ""}
+                  </option>
+                )
+              )}
+            </select>
+          </div>
+
           <p className="muted-copy" style={{ marginBottom: 10 }}>
-            Hindi, English, or Hinglish. Try <code>task: ...</code> to launch agents or <code>stop</code> to cancel.
+            Auto-detect across 100 languages (English, Hindi &amp; Hinglish live-tested). Try <code>task: ...</code> to
+            launch agents or <code>stop</code> to cancel.
           </p>
           <label className="budget-label" style={{ marginBottom: 10 }}>
             <input type="checkbox" checked={spokenUpdates} onChange={(e) => setSpokenUpdates(e.target.checked)} />
