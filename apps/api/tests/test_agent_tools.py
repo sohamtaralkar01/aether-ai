@@ -64,6 +64,7 @@ async def test_kb_search_passes_user_id_to_hybrid_search():
 
 @pytest.mark.anyio
 async def test_web_search_and_unsupported_tool():
+    await database.init_db()
     hit = SearchHit(
         title="LangGraph Docs",
         url="https://langchain-ai.github.io/langgraph/",
@@ -363,3 +364,153 @@ async def test_writer_node_appends_verified_sources_section():
     assert "## Sources" in out["final_answer"]
     assert "spec.pdf, p.4" in out["final_answer"]
     assert "https://example.com/docs" in out["final_answer"]
+
+
+@pytest.mark.anyio
+async def test_per_user_daily_web_search_limit_enforced_and_isolated(monkeypatch):
+    from app.config import settings
+
+    await database.init_db()
+    monkeypatch.setattr(settings, "web_search_daily_limit_per_user", 2)
+
+    hit = SearchHit(
+        title="Example",
+        url="https://example.com",
+        snippet="Snippet",
+        provider="tavily",
+    )
+    mock_search = AsyncMock(return_value=([hit], True, None))
+    with patch("app.agents.tools.run_web_search", new=mock_search):
+        r1 = await execute_agent_tool("web_search", "q1", user_id="alice-quota")
+        r2 = await execute_agent_tool("web_search", "q2", user_id="alice-quota")
+        r3 = await execute_agent_tool("web_search", "q3", user_id="alice-quota")
+        bob = await execute_agent_tool("web_search", "q1", user_id="bob-quota")
+
+    assert r1.available is True and r1.status == "ok"
+    assert r2.available is True and r2.status == "ok"
+    assert r3.available is False and r3.status == "skipped"
+    assert "limit" in (r3.error or "").lower()
+    # Bob has his own independent daily quota
+    assert bob.available is True and bob.status == "ok"
+    # Provider was called only 3 times (Alice 2 + Bob 1), NOT for Alice's blocked 3rd request
+    assert mock_search.await_count == 3
+
+
+@pytest.mark.anyio
+async def test_executor_records_invalid_json_and_failed_tool_events():
+    import json
+
+    await database.init_db()
+    async with database.SessionLocal() as session:
+        t_bad = database.AgentTask(
+            user_id="bad-json-user",
+            goal="Check invalid json logging",
+            status="running",
+            model="qwen3.5:4b",
+        )
+        t_fail = database.AgentTask(
+            user_id="fail-tool-user",
+            goal="Check failed tool logging",
+            status="running",
+            model="qwen3.5:4b",
+        )
+        session.add_all([t_bad, t_fail])
+        await session.commit()
+        await session.refresh(t_bad)
+        await session.refresh(t_fail)
+
+    # 1. Invalid JSON from model -> AgentEvent(event_type="tool", payload.status="invalid_json")
+    seq_bad = 0
+
+    async def fake_bad_gen(messages, model, **kwargs):
+        nonlocal seq_bad
+        seq_bad += 1
+        if seq_bad == 1:
+            return ModelResult(content="Not JSON at all!", model=model, provider="ollama")
+        return ModelResult(content="Answered via reasoning.", model=model, provider="ollama")
+
+    with patch("app.agents.graph.generate_with_metadata", side_effect=fake_bad_gen):
+        await executor_node(
+            {
+                "task_id": t_bad.id,
+                "user_id": "bad-json-user",
+                "goal": "Check invalid json logging",
+                "model": "qwen3.5:4b",
+                "plan": [{"step_id": 1, "title": "Step 1", "instruction": "Run"}],
+                "current_step_index": 0,
+                "step_outputs": [],
+                "tool_sources": [],
+                "tool_calls_used": 0,
+                "max_tool_calls": 3,
+                "iterations": 1,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "seq": 0,
+            }
+        )
+
+    async with database.SessionLocal() as session:
+        bad_events = list(
+            await session.scalars(
+                select(database.AgentEvent).where(
+                    database.AgentEvent.task_id == t_bad.id,
+                    database.AgentEvent.event_type == "tool",
+                )
+            )
+        )
+    assert len(bad_events) == 1
+    assert json.loads(bad_events[0].payload_json or "{}")["status"] == "invalid_json"
+
+    # 2. Failed tool call -> AgentEvent(event_type="tool", payload.status="failed")
+    seq_fail = 0
+
+    async def fake_fail_gen(messages, model, **kwargs):
+        nonlocal seq_fail
+        seq_fail += 1
+        if seq_fail == 1:
+            return ModelResult(content='{"tool": "web_search", "query": "boom"}', model=model, provider="ollama")
+        return ModelResult(content="Handled failure cleanly.", model=model, provider="ollama")
+
+    fail_res = ToolExecutionResult(
+        tool="web_search",
+        query="boom",
+        available=False,
+        error="Tool 'web_search' timed out after 15s.",
+        status="failed",
+    )
+    with (
+        patch("app.agents.graph.generate_with_metadata", side_effect=fake_fail_gen),
+        patch("app.agents.graph.execute_agent_tool", new=AsyncMock(return_value=fail_res)),
+    ):
+        await executor_node(
+            {
+                "task_id": t_fail.id,
+                "user_id": "fail-tool-user",
+                "goal": "Check failed tool logging",
+                "model": "qwen3.5:4b",
+                "plan": [{"step_id": 1, "title": "Step 1", "instruction": "Run"}],
+                "current_step_index": 0,
+                "step_outputs": [],
+                "tool_sources": [],
+                "tool_calls_used": 0,
+                "max_tool_calls": 3,
+                "iterations": 1,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "seq": 0,
+            }
+        )
+
+    async with database.SessionLocal() as session:
+        fail_events = list(
+            await session.scalars(
+                select(database.AgentEvent).where(
+                    database.AgentEvent.task_id == t_fail.id,
+                    database.AgentEvent.event_type == "tool",
+                )
+            )
+        )
+    assert len(fail_events) == 1
+    payload = json.loads(fail_events[0].payload_json or "{}")
+    assert payload["status"] == "failed"
+    assert "timed out" in payload["error"].lower()

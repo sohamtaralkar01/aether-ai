@@ -237,20 +237,56 @@ async def executor_node(state: AgentState) -> dict:
         parsed_tool = extract_json_object(decision_res.content)
 
     tool_req: ToolCallRequest | None = None
-    if parsed_tool:
-        try:
-            tool_req = ToolCallRequest.model_validate(parsed_tool)
-        except Exception:
-            tool_req = None
+    if tool_calls_used < max_tool_calls:
+        if parsed_tool is None:
+            seq = await _record_event(
+                {**state, "seq": seq, "prompt_tokens": pt, "completion_tokens": ct},
+                "executor",
+                "tool",
+                "Skipped tool call: model returned invalid JSON.",
+                {
+                    "tool": "invalid",
+                    "status": "invalid_json",
+                    "available": False,
+                    "source_count": 0,
+                    "error": "Model returned prose or malformed JSON instead of a valid tool request.",
+                },
+            )
+        else:
+            try:
+                tool_req = ToolCallRequest.model_validate(parsed_tool)
+            except Exception:
+                tool_req = None
+                seq = await _record_event(
+                    {**state, "seq": seq, "prompt_tokens": pt, "completion_tokens": ct},
+                    "executor",
+                    "tool",
+                    "Skipped tool call: model returned invalid tool schema.",
+                    {
+                        "tool": str(parsed_tool.get("tool", "invalid"))[:40],
+                        "status": "invalid_json",
+                        "available": False,
+                        "source_count": 0,
+                        "error": "Model tool request failed schema validation.",
+                    },
+                )
 
     if tool_req and tool_req.tool in {"kb_search", "web_search"} and tool_req.query.strip():
         if tool_calls_used >= max_tool_calls:
             seq = await _record_event(
                 {**state, "seq": seq, "prompt_tokens": pt, "completion_tokens": ct},
                 "executor",
-                "budget",
+                "tool",
                 f"Skipped {tool_req.tool}: reached per-task tool call limit ({max_tool_calls}).",
-                {"tool": tool_req.tool, "tool_calls_used": tool_calls_used, "max_tool_calls": max_tool_calls},
+                {
+                    "tool": tool_req.tool,
+                    "status": "skipped",
+                    "available": False,
+                    "source_count": 0,
+                    "error": f"Reached per-task tool call limit ({max_tool_calls}).",
+                    "tool_calls_used": tool_calls_used,
+                    "max_tool_calls": max_tool_calls,
+                },
             )
         else:
             tool_calls_used += 1
@@ -268,22 +304,27 @@ async def executor_node(state: AgentState) -> dict:
                     query=tool_req.query.strip()[:300],
                     available=False,
                     error=f"Tool '{tool_req.tool}' failed: {type(exc).__name__}.",
+                    status="failed",
                 )
             tool_ms = int((time.perf_counter() - tool_started) * 1000)
             tool_context = tool_res.format_for_prompt()
             for src in tool_res.sources:
                 tool_sources.append(src.to_dict())
+            tool_status = "ok" if tool_res.available else (tool_res.status if tool_res.status != "ok" else "failed")
+            if tool_status == "ok":
+                event_summary = f"Called {tool_req.tool}('{tool_req.query.strip()[:80]}') -> {len(tool_res.sources)} source(s)."
+            elif tool_status == "skipped":
+                event_summary = f"Skipped {tool_req.tool}: {tool_res.error or 'quota reached'}"
+            else:
+                event_summary = f"Tool {tool_req.tool} failed: {tool_res.error or 'unavailable'}"
             seq = await _record_event(
                 {**state, "seq": seq, "prompt_tokens": pt, "completion_tokens": ct},
                 "executor",
                 "tool",
-                (
-                    f"Called {tool_req.tool}('{tool_req.query.strip()[:80]}') -> {len(tool_res.sources)} source(s)."
-                    if tool_res.available
-                    else f"Tool {tool_req.tool} unavailable: {tool_res.error or 'error'}"
-                ),
+                event_summary,
                 {
                     "tool": tool_req.tool,
+                    "status": tool_status,
                     "query": tool_req.query.strip()[:200],
                     "available": tool_res.available,
                     "source_count": len(tool_res.sources),

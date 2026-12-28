@@ -1591,7 +1591,13 @@ export default function Home() {
                       <div className="section-label">Timeline ({taskEvents.length} events)</div>
                       <div className="timeline">
                         {taskEvents.map((ev) => {
-                          let toolMeta: { tool?: string; query?: string; citations?: string[] } | null = null;
+                          let toolMeta: {
+                            tool?: string;
+                            status?: "ok" | "skipped" | "failed" | "invalid_json";
+                            query?: string;
+                            citations?: string[];
+                            error?: string | null;
+                          } | null = null;
                           if (ev.event_type === "tool" && ev.payload_json) {
                             try {
                               toolMeta = JSON.parse(ev.payload_json);
@@ -1599,13 +1605,30 @@ export default function Home() {
                               toolMeta = null;
                             }
                           }
+                          const statusBadge =
+                            toolMeta?.status && toolMeta.status !== "ok"
+                              ? toolMeta.status === "invalid_json"
+                                ? "INVALID JSON"
+                                : toolMeta.status.toUpperCase()
+                              : null;
                           return (
                             <div key={ev.id} className="timeline-row">
                               <span className="agent-chip">
                                 {ev.event_type === "tool" && toolMeta?.tool ? toolMeta.tool : ev.agent_name}
                               </span>
                               <div className="timeline-body">
-                                <span>{ev.summary}</span>
+                                <span>
+                                  {ev.summary}
+                                  {statusBadge && (
+                                    <span
+                                      className="agent-chip"
+                                      style={{ marginLeft: 8, fontSize: 10, padding: "1px 6px", opacity: 0.9 }}
+                                    >
+                                      {statusBadge}
+                                    </span>
+                                  )}
+                                </span>
+                                {toolMeta?.error && <small>{toolMeta.error}</small>}
                                 {toolMeta?.citations && toolMeta.citations.length > 0 && (
                                   <small>Sources: {toolMeta.citations.slice(0, 4).join(" · ")}</small>
                                 )}

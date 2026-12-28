@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     # Optional permitted web search provider (server-side only)
     tavily_api_key: str = ""
     research_search_timeout_seconds: float = 12
+    web_search_daily_limit_per_user: int = 20
 
     # Phase 2 Voice (server-side keys only, never exposed to frontend)
     gemini_api_key: str = ""

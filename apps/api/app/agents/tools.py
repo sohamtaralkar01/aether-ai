@@ -14,8 +14,10 @@ Security guarantees:
 import asyncio
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from .. import database
 from ..config import settings
 from ..services.rag.embeddings import EmbeddingUnavailable, embed_texts
@@ -64,6 +66,7 @@ class ToolExecutionResult:
     available: bool
     sources: list[ToolSource] = field(default_factory=list)
     error: str | None = None
+    status: Literal["ok", "skipped", "failed", "invalid_json"] = "ok"
 
     def format_for_prompt(self, max_chars: int = 2400) -> str:
         safe_tool = _sanitize_untrusted_text(self.tool)
@@ -151,20 +154,71 @@ async def run_web_search_tool(query: str, *, max_results: int = 4) -> ToolExecut
     return ToolExecutionResult(tool="web_search", query=clean_query, available=True, sources=sources)
 
 
+async def reserve_daily_web_search(user_id: str) -> tuple[bool, int]:
+    """Atomically increment per-user daily web search count in DB.
+
+    Returns (allowed, remaining_today). Enforces `settings.web_search_daily_limit_per_user`.
+    """
+    limit = max(0, int(settings.web_search_daily_limit_per_user))
+    if limit == 0:
+        return False, 0
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    async with database.SessionLocal() as session:
+        row = await session.scalar(
+            select(database.WebSearchUsage).where(
+                database.WebSearchUsage.user_id == user_id,
+                database.WebSearchUsage.day_utc == day,
+            )
+        )
+        current = int(row.count) if row else 0
+        if current >= limit:
+            return False, 0
+        if row is None:
+            row = database.WebSearchUsage(user_id=user_id, day_utc=day, count=1)
+            session.add(row)
+        else:
+            row.count = current + 1
+            row.updated_at = datetime.now(timezone.utc)
+        await session.commit()
+        return True, max(0, limit - (current + 1))
+
+
 async def execute_agent_tool(tool_name: str, query: str, *, user_id: str) -> ToolExecutionResult:
     name = (tool_name or "").strip().lower()
     clean_query = query.strip()[:300]
     timeout = max(1.0, float(settings.agent_tool_timeout_seconds))
     try:
         if name == "kb_search":
-            return await asyncio.wait_for(run_kb_search_tool(clean_query, user_id=user_id), timeout=timeout)
+            res = await asyncio.wait_for(run_kb_search_tool(clean_query, user_id=user_id), timeout=timeout)
+            res.status = "ok" if res.available else "failed"
+            return res
         if name == "web_search":
-            return await asyncio.wait_for(run_web_search_tool(clean_query), timeout=timeout)
+            if not user_id:
+                return ToolExecutionResult(
+                    tool="web_search",
+                    query=clean_query,
+                    available=False,
+                    error="Missing user scope for web search quota.",
+                    status="skipped",
+                )
+            allowed, _remaining = await reserve_daily_web_search(user_id)
+            if not allowed:
+                return ToolExecutionResult(
+                    tool="web_search",
+                    query=clean_query,
+                    available=False,
+                    error=f"Daily web search limit reached ({settings.web_search_daily_limit_per_user}/day).",
+                    status="skipped",
+                )
+            res = await asyncio.wait_for(run_web_search_tool(clean_query), timeout=timeout)
+            res.status = "ok" if res.available else "failed"
+            return res
         return ToolExecutionResult(
             tool=name or "unknown",
             query=clean_query,
             available=False,
             error=f"Unsupported tool '{name}'.",
+            status="skipped",
         )
     except asyncio.TimeoutError:
         return ToolExecutionResult(
@@ -172,6 +226,7 @@ async def execute_agent_tool(tool_name: str, query: str, *, user_id: str) -> Too
             query=clean_query,
             available=False,
             error=f"Tool '{name}' timed out after {int(timeout)}s.",
+            status="failed",
         )
     except Exception as exc:
         return ToolExecutionResult(
@@ -179,4 +234,5 @@ async def execute_agent_tool(tool_name: str, query: str, *, user_id: str) -> Too
             query=clean_query,
             available=False,
             error=f"Tool '{name}' failed: {type(exc).__name__}.",
+            status="failed",
         )
