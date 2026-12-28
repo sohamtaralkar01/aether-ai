@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 from dataclasses import dataclass
 import httpx
@@ -7,6 +8,8 @@ from ..config import settings
 from .crypto import decrypt_secret
 from .free_trial import FreeTrialExceeded, is_free_trial_eligible, reserve_free_trial_message
 from .providers import PROVIDER_CATALOG, validate_provider_base_url
+
+logger = logging.getLogger("aether.model_gateway")
 
 
 class ModelUnavailable(RuntimeError):
@@ -89,8 +92,8 @@ async def record_model_usage(
                 )
             )
             await session.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to persist model usage log (%s): %s", feature, type(exc).__name__)
 
 
 async def _resolve_user_byok_credentials(user_id: str, provider_id: str) -> _ByokCredentials:

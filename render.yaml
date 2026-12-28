@@ -38,13 +38,16 @@ services:
         sync: false
       # Hosted Google Gemini API via OpenAI-compatible endpoint
       - key: AETHER_MODEL
-        value: openai:gemini-2.5-flash
+        value: openai:gemini-3.5-flash
       - key: AETHER_OPENAI_BASE_URL
         value: https://generativelanguage.googleapis.com/v1beta/openai
       - key: AETHER_OPENAI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash
       # Paste your Google AI Studio API key in Render dashboard
       - key: AETHER_OPENAI_API_KEY
+        sync: false
+      # Optional dedicated Gemini key for Gemini Live voice (falls back to AETHER_OPENAI_API_KEY if Gemini base URL)
+      - key: AETHER_GEMINI_API_KEY
         sync: false
       # Hosted Gemini embeddings for Knowledge Base (RAG) on Render
       - key: AETHER_EMBEDDING_PROVIDER

@@ -48,10 +48,10 @@ flowchart LR
 
 | Provider | Model | Status | Notes |
 |---|---|---|---|
-| **Gemini Live** | `models/gemini-3.8-live` | Implemented & live-tested | Default provider (`AETHER_GEMINI_API_KEY` required on backend, never exposed to client). Uses typed `realtimeInput.audio` + `audioStreamEnd`. |
-| **OpenAI Realtime** | `gpt-realtime-2.1` | Implemented, not live-tested | Selectable in UI (`WS /api/v1/voice/openai/live`). Requires your own OpenAI key in Model Hub; labeled `(untested)` until real-mic verified. |
-| **Sarvam AI** | `saaras:v4` + `bulbul:v4-flash` | Implemented, not live-tested | Selectable in UI (`WS /api/v1/voice/sarvam/live`). Requires your own Sarvam key in Model Hub; labeled `(untested)` until real-mic verified. |
-| **Local Whisper + Local TTS** | `whisper-small + browser-tts` | Implemented, not live-tested | Selectable in UI (`WS /api/v1/voice/local/live`). Optional slower local fallback on Apple Silicon; labeled `(slower, untested)`. |
+| **Gemini Live** | `models/gemini-3.8-live` | Implemented & live-tested | Active provider shown in UI (`AETHER_GEMINI_API_KEY` required on backend, never exposed to client). Uses typed `realtimeInput.audio` + `audioStreamEnd`. |
+| **OpenAI Realtime** | `gpt-realtime-2.1` | Backend adapter only (untested) | Route exists (`WS /api/v1/voice/openai/live`), hidden from UI dropdown until real-mic verified. |
+| **Sarvam AI** | `saaras:v4` + `bulbul:v4-flash` | Backend adapter only (untested) | Route exists (`WS /api/v1/voice/sarvam/live`), hidden from UI dropdown until real-mic verified. |
+| **Local Whisper + Local TTS** | `whisper-small + browser-tts` | Backend adapter only (untested) | Route exists (`WS /api/v1/voice/local/live`), hidden from UI dropdown until real-mic verified. |
 
 ### Measured Live Test Results (`models/gemini-3.8-live`)
 - **English TTFA:** `1600 ms` *(target: `< 1500 ms`)*
@@ -131,4 +131,11 @@ Never commit `.env` files, API keys, database files, or private credentials. Set
 ## Key Documentation
 - [PHASE6_STATUS.md](PHASE6_STATUS.md) — Deployment readiness inspection.
 - [AUTH_AND_SECURITY_DESIGN.md](AUTH_AND_SECURITY_DESIGN.md) — Auth, per-user data isolation, and rate-limiting design.
+- [SECURITY.md](SECURITY.md) — Security controls and vulnerability reporting policy.
 - [docs/AETHER_ARCHITECTURE_AUDIT.md](docs/AETHER_ARCHITECTURE_AUDIT.md) — Architecture audit and roadmap.
+
+## Security Highlights
+- **First-party cookie auth:** Next.js rewrites proxy `/api/v1/:path*` so the `HttpOnly; Secure; SameSite=None` refresh cookie is first-party (no JWTs or refresh tokens stored in `localStorage`).
+- **CSRF protection:** Cookie-authenticated `/refresh` and `/logout` validate `Origin` (or `Referer`) against `AETHER_CORS_ORIGINS` in production.
+- **SSRF defense-in-depth:** Blocks private, loopback, link-local, reserved, multicast, unspecified, CGNAT, IPv4-mapped IPv6, and cloud metadata endpoints, pins validated IPs with TLS SNI, and disables outbound HTTP redirects.
+- **Automated tests:** `100` passing backend `pytest` tests (auth, RBAC, BYOK isolation, SSRF, CSRF, agents, RAG, voice) plus TypeScript and Next.js build checks in GitHub Actions.
