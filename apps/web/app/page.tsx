@@ -34,7 +34,15 @@ import {
   Zap,
 } from "lucide-react";
 
+import { MotionConfig, motion } from "framer-motion";
 import VoicePanel from "./components/VoicePanel";
+import AuthLanding from "./components/AuthLanding";
+import {
+  AnimatedCounter,
+  DASH_EXPO_OUT,
+  DashboardSkeletonCards,
+  LivePipelineStrip,
+} from "./components/DashboardMotion";
 
 type View =
   | "dashboard"
@@ -1068,51 +1076,25 @@ export default function Home() {
 
   if (!currentUser?.is_authenticated) {
     return (
-      <main className={dark ? "shell dark" : "shell light"}>
-        <div className="auth-screen">
-          <div className="auth-card">
-            <div className="brand" style={{ padding: "0 0 14px" }}>
-              <div className="brand-mark"><BrainCircuit size={16} /></div>
-              <span>AETHER</span>
-              <span className="brand-version">0.6</span>
-            </div>
-            <p className="auth-subtitle">
-              Sign in to access your isolated AI workspace, agents, knowledge base, and analytics.
-            </p>
-            <div className="kb-tabs">
-              <button className={authMode === "login" ? "active" : ""} onClick={() => { setAuthMode("login"); setAuthError(""); }}>
-                Sign In
-              </button>
-              <button className={authMode === "register" ? "active" : ""} onClick={() => { setAuthMode("register"); setAuthError(""); }}>
-                Create Account
-              </button>
-            </div>
-            <form className="mem-form" onSubmit={submitAuth}>
-              {authMode === "register" && (
-                <input type="text" value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="Full name" required />
-              )}
-              <input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="Email address" required />
-              <input
-                type="password"
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                placeholder="Password (min 8 characters)"
-                minLength={authMode === "register" ? 8 : 1}
-                required
-              />
-              {authError && <div className="error-banner" style={{ margin: "4px 0" }}>{authError}</div>}
-              <button className="run-button" type="submit" disabled={authBusy} style={{ width: "100%", marginTop: 6 }}>
-                {authBusy ? <span className="spinner" /> : <Lock size={14} />}
-                {authMode === "register" ? "Create Account" : "Sign In"}
-              </button>
-            </form>
-          </div>
-        </div>
-      </main>
+      <AuthLanding
+        authMode={authMode}
+        setAuthMode={setAuthMode}
+        authName={authName}
+        setAuthName={setAuthName}
+        authEmail={authEmail}
+        setAuthEmail={setAuthEmail}
+        authPassword={authPassword}
+        setAuthPassword={setAuthPassword}
+        authError={authError}
+        setAuthError={setAuthError}
+        authBusy={authBusy}
+        onSubmit={submitAuth}
+      />
     );
   }
 
   return (
+    <MotionConfig reducedMotion="user">
     <main className={dark ? "shell dark" : "shell light"}>
       {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-hidden="true" />}
       <aside className={`sidebar ${sidebarOpen ? "" : "collapsed"}`}>
@@ -1235,7 +1217,13 @@ export default function Home() {
         </header>
 
         {view === "dashboard" && (
-          <div className="studio-area">
+          <motion.div
+            key="dashboard-view"
+            className="studio-area"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, ease: DASH_EXPO_OUT }}
+          >
             <div className="studio-header">
               <div>
                 <div className="eyebrow">AETHER OPERATING OVERVIEW</div>
@@ -1244,41 +1232,109 @@ export default function Home() {
               </div>
             </div>
 
-            <div className="kpi-grid">
-              <div className="kpi-card">
-                <span>Conversations</span>
-                <strong>{analytics?.conversations ?? 0}</strong>
-                <small>{analytics?.messages ?? 0} total messages</small>
+            <LivePipelineStrip
+              isRunning={runningTasksCount > 0}
+              activeStageIndex={runningTasksCount > 0 ? 1 : 0}
+            />
+
+            {!analytics ? (
+              <DashboardSkeletonCards />
+            ) : (
+              <div className="kpi-grid">
+                {[
+                  {
+                    label: "Conversations",
+                    value: analytics.conversations ?? 0,
+                    sub: `${analytics.messages ?? 0} total messages`,
+                  },
+                  {
+                    label: "Agent Tasks",
+                    value: analytics.agent_tasks_total ?? 0,
+                    sub: `${analytics.agent_tasks_completed ?? 0} completed · ${runningTasksCount} active`,
+                  },
+                  {
+                    label: "Tokens Used",
+                    value: analytics.agent_total_tokens ?? 0,
+                    sub: analytics.agent_avg_duration_ms
+                      ? `Avg ${(analytics.agent_avg_duration_ms / 1000).toFixed(1)}s / task`
+                      : "No completed tasks yet",
+                  },
+                  {
+                    label: "Documents & RAG",
+                    value: analytics.documents ?? 0,
+                    sub: `${analytics.document_chunks ?? 0} indexed chunks`,
+                  },
+                  {
+                    label: "Research Runs",
+                    value: analytics.research_runs ?? 0,
+                    sub: `${analytics.claims_supported ?? 0} supported claims`,
+                  },
+                  {
+                    label: "Knowledge Graph",
+                    value: analytics.knowledge_entities ?? 0,
+                    sub: `${analytics.knowledge_relations ?? 0} relations · ${analytics.memory_notes ?? 0} memories`,
+                  },
+                ].map((kpi, idx) => (
+                  <motion.div
+                    key={kpi.label}
+                    className="kpi-card ae-dash-card"
+                    initial={{ opacity: 0, y: 14 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.4, delay: idx * 0.05, ease: DASH_EXPO_OUT }}
+                    whileHover={{ y: -3 }}
+                  >
+                    <span>{kpi.label}</span>
+                    <strong><AnimatedCounter value={kpi.value} /></strong>
+                    <small>{kpi.sub}</small>
+                  </motion.div>
+                ))}
               </div>
-              <div className="kpi-card">
-                <span>Agent Tasks</span>
-                <strong>{analytics?.agent_tasks_total ?? 0}</strong>
-                <small>{analytics?.agent_tasks_completed ?? 0} completed · {runningTasksCount} active</small>
+            )}
+
+            <div className="ae-dash-features">
+              <div className="card-head" style={{ marginBottom: 12 }}>
+                <h3>Features</h3>
+                <span className="task-meta">Jump into any live workspace module</span>
               </div>
-              <div className="kpi-card">
-                <span>Tokens Used</span>
-                <strong>{(analytics?.agent_total_tokens ?? 0).toLocaleString()}</strong>
-                <small>{analytics?.agent_avg_duration_ms ? `Avg ${(analytics.agent_avg_duration_ms / 1000).toFixed(1)}s / task` : "No completed tasks yet"}</small>
-              </div>
-              <div className="kpi-card">
-                <span>Documents & RAG</span>
-                <strong>{analytics?.documents ?? 0}</strong>
-                <small>{analytics?.document_chunks ?? 0} indexed chunks</small>
-              </div>
-              <div className="kpi-card">
-                <span>Research Runs</span>
-                <strong>{analytics?.research_runs ?? 0}</strong>
-                <small>{analytics?.claims_supported ?? 0} supported claims</small>
-              </div>
-              <div className="kpi-card">
-                <span>Knowledge Graph</span>
-                <strong>{analytics?.knowledge_entities ?? 0}</strong>
-                <small>{analytics?.knowledge_relations ?? 0} relations · {analytics?.memory_notes ?? 0} memories</small>
+              <div className="ae-dash-feature-grid">
+                {[
+                  { icon: Mic, title: "Talk (Gemini Live)", desc: "Push-to-Talk, Hands-Free & barge-in", action: () => navigateTo("talk") },
+                  { icon: Bot, title: "AI Workspace", desc: "Persistent chat with BYOK & 50/day trial", action: () => navigateTo("chat") },
+                  { icon: Sparkles, title: "6-Agent Studio", desc: "LangGraph Plan → Execute → Validate → Remember", action: () => navigateTo("agents") },
+                  { icon: Database, title: "Knowledge Base", desc: "Hybrid FAISS + BM25 RAG with citations", action: () => navigateTo("knowledge") },
+                  { icon: Search, title: "Research Studio", desc: "Web search + claim verification", action: () => navigateTo("research") },
+                  { icon: Network, title: "Knowledge Graph", desc: "Extracted entities & relations", action: () => navigateTo("graph") },
+                  { icon: Zap, title: "Model Hub (BYOK)", desc: "Encrypted per-user provider keys", action: () => navigateTo("models") },
+                  { icon: Workflow, title: "3D Core Stage", desc: "Live /stage view with 2D fallback", action: () => { window.location.href = "/stage"; } },
+                ].map((feat, idx) => {
+                  const Icon = feat.icon;
+                  return (
+                    <motion.button
+                      key={feat.title}
+                      type="button"
+                      className="ae-dash-feature-card"
+                      onClick={feat.action}
+                      initial={{ opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.36, delay: 0.12 + idx * 0.04, ease: DASH_EXPO_OUT }}
+                      whileHover={{ y: -3 }}
+                    >
+                      <span className="ae-dash-feature-icon"><Icon size={16} /></span>
+                      <strong>{feat.title}</strong>
+                      <small>{feat.desc}</small>
+                    </motion.button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="dash-two-col">
-              <div className="studio-card">
+              <motion.div
+                className="studio-card ae-dash-card"
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.42, delay: 0.25, ease: DASH_EXPO_OUT }}
+              >
                 <div className="card-head">
                   <h3>Model Availability</h3>
                   <button className="icon-mini" onClick={() => setView("models")}>Open</button>
@@ -1290,9 +1346,14 @@ export default function Home() {
                   <div><span>Database Backend</span><strong>{systemInfo?.database_backend || "—"}</strong></div>
                   <div><span>Auth & Rate Limiting</span><strong>{systemInfo?.auth_required ? "Mandatory" : "Optional"} · {systemInfo?.rate_limit_enabled ? "On" : "Off"}</strong></div>
                 </div>
-              </div>
+              </motion.div>
 
-              <div className="studio-card">
+              <motion.div
+                className="studio-card ae-dash-card"
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.42, delay: 0.32, ease: DASH_EXPO_OUT }}
+              >
                 <div className="card-head">
                   <h3>Recent Agent Tasks</h3>
                   <button className="icon-mini" onClick={() => setView("agents")}>View all</button>
@@ -1316,9 +1377,9 @@ export default function Home() {
                     ))}
                   </div>
                 )}
-              </div>
+              </motion.div>
             </div>
-          </div>
+          </motion.div>
         )}
 
         {view === "talk" && <VoicePanel apiBase={API} apiFetch={apiFetch} />}
@@ -2114,5 +2175,6 @@ export default function Home() {
         )}
       </section>
     </main>
+    </MotionConfig>
   );
 }
