@@ -48,6 +48,9 @@ class AgentState(TypedDict, total=False):
     plan: list[dict[str, Any]]
     current_step_index: int
     step_outputs: list[StepOutput]
+    tool_sources: list[dict[str, Any]]
+    tool_calls_used: int
+    max_tool_calls: int
     analysis: dict[str, Any]
     critique: dict[str, Any]
     revision_note: str

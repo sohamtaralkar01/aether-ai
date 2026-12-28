@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     # Optional permitted web search provider (server-side only)
     tavily_api_key: str = ""
     research_search_timeout_seconds: float = 12
+    web_search_daily_limit_per_user: int = 20
 
     # Phase 2 Voice (server-side keys only, never exposed to frontend)
     gemini_api_key: str = ""
@@ -47,6 +48,8 @@ class Settings(BaseSettings):
 
     # Agent safety & execution budget (tuned for 16 GB Apple Silicon)
     default_max_agent_iterations: int = 6
+    default_max_agent_tool_calls: int = 3
+    agent_tool_timeout_seconds: float = 15.0
     agent_max_execution_seconds: float = 180
 
     # Security / Auth / Rate Limiting / CORS

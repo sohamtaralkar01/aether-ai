@@ -38,7 +38,9 @@ async def test_langgraph_agent_run_and_events():
                 completion_tokens=30,
                 latency_ms=10,
             ),
+            ModelResult(content='{"tool": "none", "query": "", "reason": "design decision"}', model="qwen3.5:4b", provider="ollama", prompt_tokens=0, completion_tokens=0, latency_ms=10),
             ModelResult(content="Use 500-token chunks with 80 overlap.", model="qwen3.5:4b", provider="ollama", prompt_tokens=30, completion_tokens=15, latency_ms=10),
+            ModelResult(content='{"tool": "none", "query": "", "reason": "design decision"}', model="qwen3.5:4b", provider="ollama", prompt_tokens=0, completion_tokens=0, latency_ms=10),
             ModelResult(content="Use FAISS IndexFlatIP locally.", model="qwen3.5:4b", provider="ollama", prompt_tokens=35, completion_tokens=15, latency_ms=10),
             ModelResult(
                 content=json.dumps(
