@@ -1,8 +1,7 @@
-"""Server-enforced daily free trial for gemini-3.5-flash chat only.
+"""Server-enforced daily free trial for gemini-3.5-flash.
 
 Rules:
-- Applies ONLY to feature="chat" and model "gemini-3.5-flash" (provider="gemini").
-- Agents and Research remain strictly BYOK only.
+- Applies to feature in {"chat", "agent", "research", "graph"} and model "gemini-3.5-flash" (provider="gemini").
 - Per-user daily limit (default 50 messages/UTC day) + global daily cap across all users.
 - Users with their own active Gemini BYOK key never consume free trial quota.
 - Never exposes the server Gemini key.
@@ -14,6 +13,7 @@ from ..config import settings
 from .. import database
 
 GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+FREE_TRIAL_FEATURES = frozenset({"chat", "agent", "research", "graph"})
 
 
 class FreeTrialExceeded(RuntimeError):
@@ -27,7 +27,7 @@ def utc_today() -> str:
 def is_free_trial_eligible(provider: str, model_name: str, feature: str) -> bool:
     if not settings.free_trial_enabled:
         return False
-    if feature != "chat":
+    if feature not in FREE_TRIAL_FEATURES:
         return False
     if provider != "gemini":
         return False

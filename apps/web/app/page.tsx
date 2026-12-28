@@ -386,6 +386,8 @@ export default function Home() {
   const [memories, setMemories] = useState<MemoryNote[]>([]);
   const [memTopic, setMemTopic] = useState("");
   const [memContent, setMemContent] = useState("");
+  const [memBusy, setMemBusy] = useState(false);
+  const [memError, setMemError] = useState("");
 
   // Knowledge Graph, Analytics & Settings state
   const [graphNodes, setGraphNodes] = useState<GraphNode[]>([]);
@@ -870,25 +872,42 @@ export default function Home() {
 
   async function addMemoryNote(e: FormEvent) {
     e.preventDefault();
-    if (memTopic.trim().length < 2 || memContent.trim().length < 3) return;
-    const res = await apiFetch("/api/v1/memory", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ topic: memTopic.trim(), content: memContent.trim() }),
-    });
-    if (res.ok) {
+    if (memTopic.trim().length < 2 || memContent.trim().length < 3 || memBusy) return;
+    setMemBusy(true);
+    setMemError("");
+    try {
+      const res = await apiFetch("/api/v1/memory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic: memTopic.trim(), content: memContent.trim() }),
+      });
+      const { data, rawText } = await safeReadJson<{ detail?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data?.detail || (rawText ? rawText.slice(0, 180) : `Failed to save memory (HTTP ${res.status}).`));
+      }
       setMemTopic("");
       setMemContent("");
       await loadMemories();
       await loadAnalytics();
+    } catch (err) {
+      setMemError(err instanceof Error ? err.message : "Could not save memory note.");
+    } finally {
+      setMemBusy(false);
     }
   }
 
   async function removeMemoryNote(id: string) {
-    const res = await apiFetch(`/api/v1/memory/${id}`, { method: "DELETE" });
-    if (res.ok) {
+    setMemError("");
+    try {
+      const res = await apiFetch(`/api/v1/memory/${id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const { data, rawText } = await safeReadJson<{ detail?: string }>(res);
+        throw new Error(data?.detail || (rawText ? rawText.slice(0, 180) : `Failed to delete memory (HTTP ${res.status}).`));
+      }
       await loadMemories();
       await loadAnalytics();
+    } catch (err) {
+      setMemError(err instanceof Error ? err.message : "Could not delete memory note.");
     }
   }
 
@@ -993,9 +1012,15 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ document_id: graphDocId, model: selectedModel || undefined }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Extraction failed.");
-      setGraphMsg(`Added ${data.added_entities} entities and ${data.added_relations} relations.`);
+      const { data, rawText } = await safeReadJson<{
+        detail?: string;
+        added_entities?: number;
+        added_relations?: number;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data?.detail || (rawText ? rawText.slice(0, 180) : `Extraction failed (HTTP ${res.status}).`));
+      }
+      setGraphMsg(`Added ${data?.added_entities ?? 0} entities and ${data?.added_relations ?? 0} relations.`);
       await loadGraph();
       await loadAnalytics();
     } catch (e) {
@@ -1490,13 +1515,55 @@ export default function Home() {
           </div>
         )}
 
-        {(view === "agents" || view === "tasks") && (
+        {view === "agents" && (
+          <div className="studio-area">
+            <div className="studio-header">
+              <div>
+                <div className="eyebrow">AGENT ROSTER &amp; CAPABILITIES</div>
+                <h2>Agents</h2>
+                <p>Six specialized LangGraph agents collaborating on every autonomous run. Free trial included on Gemini 3.5 Flash.</p>
+              </div>
+              <button className="run-button" onClick={() => { navigateTo("tasks"); loadAgentTasks(); }}>
+                <Play size={13} /> Open Task Studio
+              </button>
+            </div>
+            {trialStatus?.enabled && !trialStatus.has_own_gemini_key && (
+              <div className="studio-card" style={{ marginBottom: 14 }}>
+                <div className="card-head">
+                  <h3>Free Trial Allowance</h3>
+                  <span className="task-meta">{trialStatus.remaining_today}/{trialStatus.daily_limit} remaining today</span>
+                </div>
+                <p className="muted-copy">Shared daily Gemini 3.5 Flash allowance across Chat, Agents, Research, and Knowledge Graph. Add your own key in Model Hub for unlimited usage.</p>
+              </div>
+            )}
+            <div className="studio-grid">
+              {[
+                { name: "Planner", role: "Decomposes goals into 2–4 bounded, actionable steps.", tools: "None (planning only)" },
+                { name: "Supervisor", role: "Routes execution steps and enforces time/iteration budgets.", tools: "Budget & loop control" },
+                { name: "Executor", role: "Runs each step with untrusted-data framing and citations.", tools: "kb_search, web_search" },
+                { name: "Analyzer", role: "Checks outputs for strengths, gaps, and unsupported claims.", tools: "Structured review" },
+                { name: "Critic", role: "Scores quality (1–10) and requests targeted revisions.", tools: "Quality gate" },
+                { name: "Writer", role: "Synthesizes the final answer with verified ## Sources.", tools: "Citation formatter" },
+              ].map((agent) => (
+                <div key={agent.name} className="studio-card">
+                  <div className="card-head">
+                    <h3>{agent.name}</h3>
+                    <span className="agent-chip">{agent.tools}</span>
+                  </div>
+                  <p className="muted-copy">{agent.role}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {view === "tasks" && (
           <div className="studio-area">
             <div className="studio-header">
               <div>
                 <div className="eyebrow">LANGGRAPH ORCHESTRATION</div>
-                <h2>{view === "tasks" ? "Autonomous Task Studio" : "Agents"}</h2>
-                <p>Planner → Supervisor → Executor → Analyzer → Critic → Writer with persisted checkpoints and iteration budgets.</p>
+                <h2>Autonomous Task Studio</h2>
+                <p>Run, track, cancel, and inspect multi-agent tasks with live tool-call badges and verified citations.</p>
               </div>
             </div>
 
@@ -1769,75 +1836,91 @@ export default function Home() {
           </div>
         )}
 
-        {(view === "knowledge" || view === "documents") && (
+        {view === "documents" && (
+          <div className="studio-area">
+            <div className="studio-header">
+              <div>
+                <div className="eyebrow">FILE INGESTION &amp; INDEXING</div>
+                <h2>Documents</h2>
+                <p>Upload, inspect, and manage your indexed PDF, TXT, Markdown, DOCX, and CSV files.</p>
+              </div>
+              <button className="run-button" onClick={() => navigateTo("knowledge")}>
+                <Search size={13} /> Search in Knowledge Base
+              </button>
+            </div>
+            <div className="studio-card">
+              <div className="card-head">
+                <h3>Document Library ({documents.length})</h3>
+                <button className="icon-mini" onClick={loadDocuments} aria-label="Refresh documents"><Activity size={13} /></button>
+              </div>
+              <label className="upload-drop">
+                <Upload size={16} />
+                <span>{uploading ? "Indexing..." : "Upload PDF, TXT, MD, DOCX, CSV"}</span>
+                <input type="file" accept=".pdf,.txt,.md,.docx,.csv" disabled={uploading} onChange={(e) => { handleUpload(e.target.files?.[0] ?? null); e.target.value = ""; }} />
+              </label>
+              <div className="task-list" style={{ marginTop: 12 }}>
+                {documents.map((d) => (
+                  <div key={d.id} className="doc-row">
+                    <div className="doc-info">
+                      <strong>{d.filename}</strong>
+                      <small>{d.file_type.toUpperCase()} · {(d.size_bytes / 1024).toFixed(1)} KB · {d.chunk_count} chunks · {d.status}</small>
+                    </div>
+                    <button className="history-del doc-del" onClick={() => deleteDocument(d.id)} aria-label={`Delete ${d.filename}`}><Trash2 size={12} /></button>
+                  </div>
+                ))}
+                {documents.length === 0 && <p className="muted-copy">No documents uploaded yet.</p>}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {view === "knowledge" && (
           <div className="studio-area">
             <div className="studio-header">
               <div>
                 <div className="eyebrow">HYBRID RAG · FAISS + BM25 + RRF</div>
-                <h2>{view === "documents" ? "Documents" : "Knowledge Base"}</h2>
-                <p>Upload PDF, TXT, Markdown, DOCX, or CSV files and query them with grounded inline citations.</p>
+                <h2>Knowledge Base</h2>
+                <p>Query your uploaded documents with Devanagari/Latin hybrid retrieval and grounded inline citations.</p>
               </div>
+              <button className="icon-button" style={{ width: "auto", padding: "0 12px", fontSize: 12 }} onClick={() => { navigateTo("documents"); loadDocuments(); }}>
+                <Upload size={13} style={{ marginRight: 6 }} /> Manage Documents
+              </button>
             </div>
-            <div className="studio-grid">
-              <div className="studio-card">
-                <div className="card-head">
-                  <h3>Indexed Files ({documents.length})</h3>
-                  <button className="icon-mini" onClick={loadDocuments} aria-label="Refresh documents"><Activity size={13} /></button>
-                </div>
-                <label className="upload-drop">
-                  <Upload size={16} />
-                  <span>{uploading ? "Indexing..." : "Upload PDF, TXT, MD, DOCX, CSV"}</span>
-                  <input type="file" accept=".pdf,.txt,.md,.docx,.csv" disabled={uploading} onChange={(e) => { handleUpload(e.target.files?.[0] ?? null); e.target.value = ""; }} />
-                </label>
-                <div className="task-list" style={{ marginTop: 12 }}>
-                  {documents.map((d) => (
-                    <div key={d.id} className="doc-row">
-                      <div className="doc-info">
-                        <strong>{d.filename}</strong>
-                        <small>{d.file_type.toUpperCase()} · {(d.size_bytes / 1024).toFixed(1)} KB · {d.chunk_count} chunks</small>
-                      </div>
-                      <button className="history-del doc-del" onClick={() => deleteDocument(d.id)} aria-label={`Delete ${d.filename}`}><Trash2 size={12} /></button>
-                    </div>
-                  ))}
-                  {documents.length === 0 && <p className="muted-copy">No documents uploaded yet.</p>}
-                </div>
+            <div className="studio-card">
+              <div className="kb-tabs">
+                <button className={kbMode === "ask" ? "active" : ""} onClick={() => setKbMode("ask")}>Ask with Citations</button>
+                <button className={kbMode === "search" ? "active" : ""} onClick={() => setKbMode("search")}>Hybrid Search</button>
               </div>
-              <div className="studio-card">
-                <div className="kb-tabs">
-                  <button className={kbMode === "ask" ? "active" : ""} onClick={() => setKbMode("ask")}>Ask with Citations</button>
-                  <button className={kbMode === "search" ? "active" : ""} onClick={() => setKbMode("search")}>Hybrid Search</button>
+              <form className="kb-form" onSubmit={runKnowledgeQuery}>
+                <input type="text" value={kbQuery} onChange={(e) => setKbQuery(e.target.value)} placeholder="Ask or search your documents..." />
+                <button className="run-button" type="submit" disabled={kbQuery.trim().length < 2 || kbBusy}>
+                  {kbBusy ? <span className="spinner" /> : <Search size={13} />} {kbMode === "ask" ? "Ask" : "Search"}
+                </button>
+              </form>
+              {kbError && <div className="error-banner" style={{ marginTop: 12 }}>{kbError}</div>}
+              {kbAnswer && (
+                <div className="section-block">
+                  <div className="section-label">{kbAnswer.grounded ? "Grounded Answer" : "No Evidence"} · {kbAnswer.model}</div>
+                  <div className="final-answer">{kbAnswer.answer}</div>
                 </div>
-                <form className="kb-form" onSubmit={runKnowledgeQuery}>
-                  <input type="text" value={kbQuery} onChange={(e) => setKbQuery(e.target.value)} placeholder="Ask or search your documents..." />
-                  <button className="run-button" type="submit" disabled={kbQuery.trim().length < 2 || kbBusy}>
-                    {kbBusy ? <span className="spinner" /> : <Search size={13} />} {kbMode === "ask" ? "Ask" : "Search"}
-                  </button>
-                </form>
-                {kbError && <div className="error-banner" style={{ marginTop: 12 }}>{kbError}</div>}
-                {kbAnswer && (
-                  <div className="section-block">
-                    <div className="section-label">{kbAnswer.grounded ? "Grounded Answer" : "No Evidence"} · {kbAnswer.model}</div>
-                    <div className="final-answer">{kbAnswer.answer}</div>
-                  </div>
-                )}
-                {kbResults.length > 0 && (
-                  <div className="section-block">
-                    <div className="section-label">Retrieved Sources ({kbResults.length})</div>
-                    <div className="plan-steps">
-                      {kbResults.map((s, i) => (
-                        <div key={s.chunk_id} className="plan-step">
-                          <span className="step-num">{i + 1}</span>
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <strong>{s.citation}</strong>
-                            <small className="score-meta">Semantic {s.semantic_score.toFixed(3)} · BM25 {s.keyword_score.toFixed(3)} · RRF {s.score.toFixed(4)}</small>
-                            <p>{s.content}</p>
-                          </div>
+              )}
+              {kbResults.length > 0 && (
+                <div className="section-block">
+                  <div className="section-label">Retrieved Sources ({kbResults.length})</div>
+                  <div className="plan-steps">
+                    {kbResults.map((s, i) => (
+                      <div key={s.chunk_id} className="plan-step">
+                        <span className="step-num">{i + 1}</span>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <strong>{s.citation}</strong>
+                          <small className="score-meta">Semantic {s.semantic_score.toFixed(3)} · BM25 {s.keyword_score.toFixed(3)} · RRF {s.score.toFixed(4)}</small>
+                          <p>{s.content}</p>
                         </div>
-                      ))}
-                    </div>
+                      </div>
+                    ))}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1857,10 +1940,11 @@ export default function Home() {
                 <form className="mem-form" onSubmit={addMemoryNote}>
                   <input type="text" value={memTopic} onChange={(e) => setMemTopic(e.target.value)} placeholder="Topic (e.g. Architecture)" />
                   <input type="text" value={memContent} onChange={(e) => setMemContent(e.target.value)} placeholder="Key fact or preference to remember..." />
-                  <button className="run-button" type="submit" disabled={memTopic.trim().length < 2 || memContent.trim().length < 3}>
-                    <Plus size={13} /> Save Memory
+                  <button className="run-button" type="submit" disabled={memTopic.trim().length < 2 || memContent.trim().length < 3 || memBusy}>
+                    {memBusy ? <span className="spinner" /> : <Plus size={13} />} Save Memory
                   </button>
                 </form>
+                {memError && <div className="error-banner" style={{ marginTop: 10 }}>{memError}</div>}
               </div>
               <div className="studio-card">
                 <div className="card-head"><h3>Stored Notes ({memories.length})</h3></div>
@@ -1898,8 +1982,12 @@ export default function Home() {
                 <label className="budget-label" style={{ flex: 1 }}>
                   Source document
                   <select value={graphDocId} onChange={(e) => setGraphDocId(e.target.value)} style={{ minWidth: 200 }}>
-                    <option value="">Select a document...</option>
-                    {documents.map((d) => <option key={d.id} value={d.id}>{d.filename}</option>)}
+                    <option value="">{documents.length === 0 ? "No documents uploaded yet" : "Select a document..."}</option>
+                    {documents.map((d) => (
+                      <option key={d.id} value={d.id} disabled={d.chunk_count === 0}>
+                        {d.filename} ({d.status} · {d.chunk_count} chunks)
+                      </option>
+                    ))}
                   </select>
                 </label>
                 <button className="run-button" onClick={extractGraphFromDoc} disabled={!graphDocId || graphBusy}>

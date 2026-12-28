@@ -132,7 +132,7 @@ def test_free_trial_global_daily_cap_enforced_across_users(monkeypatch):
         assert "across all users" in r2.json()["detail"].lower()
 
 
-def test_free_trial_blocks_agents_research_and_other_models(monkeypatch):
+def test_free_trial_allows_agents_research_graph_and_blocks_other_models(monkeypatch):
     monkeypatch.setattr(settings, "gemini_api_key", "AIzaSERVER-BLOCK-KEY-77777")
     monkeypatch.setattr(settings, "openai_api_key", "")
     monkeypatch.setattr(settings, "free_trial_enabled", True)
@@ -141,29 +141,24 @@ def test_free_trial_blocks_agents_research_and_other_models(monkeypatch):
     monkeypatch.setattr(settings, "free_trial_global_daily", 500)
     monkeypatch.setattr(settings, "max_retries", 0)
 
+    seen_auth: list[str] = []
+    _install_fake_gemini(monkeypatch, seen_auth)
     asyncio.run(database.init_db())
 
-    # Agents stay strictly BYOK only.
-    with pytest.raises(ModelUnavailable, match="Model Hub"):
-        asyncio.run(
+    # Agents, Research, and Graph share the daily gemini-3.5-flash free trial allowance.
+    for feature in ("agent", "research", "graph"):
+        res = asyncio.run(
             generate_with_metadata(
-                [{"role": "user", "content": "plan"}],
+                [{"role": "user", "content": f"test {feature}"}],
                 "gemini:gemini-3.5-flash",
-                user_id="trial-agent-user",
-                feature="agent",
+                user_id="trial-multi-feature-user",
+                feature=feature,
             )
         )
+        assert res.provider == "gemini_trial"
+        assert res.trial_remaining is not None
 
-    # Research stays strictly BYOK only.
-    with pytest.raises(ModelUnavailable, match="Model Hub"):
-        asyncio.run(
-            generate_with_metadata(
-                [{"role": "user", "content": "search"}],
-                "gemini:gemini-3.5-flash",
-                user_id="trial-research-user",
-                feature="research",
-            )
-        )
+    assert len(seen_auth) == 3
 
     # Other models/providers stay strictly BYOK only even in chat.
     with pytest.raises(ModelUnavailable, match="Model Hub"):
