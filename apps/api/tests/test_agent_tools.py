@@ -397,6 +397,44 @@ async def test_per_user_daily_web_search_limit_enforced_and_isolated(monkeypatch
 
 
 @pytest.mark.anyio
+async def test_web_search_limit_zero_blocks_all_and_concurrent_gather_is_atomic(monkeypatch):
+    from datetime import datetime, timezone
+    from app.agents.tools import reserve_daily_web_search
+    from app.config import settings
+
+    await database.init_db()
+
+    # 1. Limit of 0 blocks every search without invoking provider
+    monkeypatch.setattr(settings, "web_search_daily_limit_per_user", 0)
+    mock_search = AsyncMock()
+    with patch("app.agents.tools.run_web_search", new=mock_search):
+        blocked = await execute_agent_tool("web_search", "anything", user_id="zero-limit-user")
+    assert blocked.available is False
+    assert blocked.status == "skipped"
+    mock_search.assert_not_awaited()
+
+    # 2. 10 concurrent reservations with limit=3 allow EXACTLY 3 slots
+    monkeypatch.setattr(settings, "web_search_daily_limit_per_user", 3)
+    outcomes = await asyncio.gather(
+        *(reserve_daily_web_search("concurrent-quota-user") for _ in range(10))
+    )
+    allowed_count = sum(1 for allowed, _ in outcomes if allowed)
+    denied_count = sum(1 for allowed, _ in outcomes if not allowed)
+    assert allowed_count == 3
+    assert denied_count == 7
+
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    async with database.SessionLocal() as session:
+        row = await session.scalar(
+            select(database.WebSearchUsage).where(
+                database.WebSearchUsage.user_id == "concurrent-quota-user",
+                database.WebSearchUsage.day_utc == day,
+            )
+        )
+    assert row is not None and row.count == 3
+
+
+@pytest.mark.anyio
 async def test_executor_records_invalid_json_and_failed_tool_events():
     import json
 

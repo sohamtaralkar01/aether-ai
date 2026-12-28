@@ -16,8 +16,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
+from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import text
 from .. import database
 from ..config import settings
 from ..services.rag.embeddings import EmbeddingUnavailable, embed_texts
@@ -155,32 +156,45 @@ async def run_web_search_tool(query: str, *, max_results: int = 4) -> ToolExecut
 
 
 async def reserve_daily_web_search(user_id: str) -> tuple[bool, int]:
-    """Atomically increment per-user daily web search count in DB.
+    """Atomically reserve one daily web search slot for `user_id` via SQL upsert.
 
-    Returns (allowed, remaining_today). Enforces `settings.web_search_daily_limit_per_user`.
+    Uses a single `INSERT ... ON CONFLICT (user_id, day_utc) DO UPDATE ... WHERE count < :limit RETURNING count`
+    statement so concurrent requests cannot race past the daily cap on PostgreSQL or SQLite 3.35+.
+    A limit <= 0 blocks all searches immediately.
     """
-    limit = max(0, int(settings.web_search_daily_limit_per_user))
-    if limit == 0:
+    limit = int(settings.web_search_daily_limit_per_user)
+    if limit <= 0 or not user_id:
         return False, 0
-    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    now = datetime.now(timezone.utc)
+    day = now.strftime("%Y-%m-%d")
+    upsert_sql = text(
+        """
+        INSERT INTO web_search_usage (id, user_id, day_utc, count, updated_at)
+        VALUES (:id, :user_id, :day_utc, 1, :updated_at)
+        ON CONFLICT (user_id, day_utc) DO UPDATE
+          SET count = web_search_usage.count + 1,
+              updated_at = :updated_at
+          WHERE web_search_usage.count < :limit
+        RETURNING count
+        """
+    )
     async with database.SessionLocal() as session:
-        row = await session.scalar(
-            select(database.WebSearchUsage).where(
-                database.WebSearchUsage.user_id == user_id,
-                database.WebSearchUsage.day_utc == day,
-            )
+        result = await session.execute(
+            upsert_sql,
+            {
+                "id": str(uuid4()),
+                "user_id": user_id,
+                "day_utc": day,
+                "updated_at": now,
+                "limit": limit,
+            },
         )
-        current = int(row.count) if row else 0
-        if current >= limit:
-            return False, 0
-        if row is None:
-            row = database.WebSearchUsage(user_id=user_id, day_utc=day, count=1)
-            session.add(row)
-        else:
-            row.count = current + 1
-            row.updated_at = datetime.now(timezone.utc)
+        new_count = result.scalar_one_or_none()
         await session.commit()
-        return True, max(0, limit - (current + 1))
+    if new_count is None:
+        return False, 0
+    return True, max(0, limit - int(new_count))
 
 
 async def execute_agent_tool(tool_name: str, query: str, *, user_id: str) -> ToolExecutionResult:
