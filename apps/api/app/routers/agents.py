@@ -11,6 +11,7 @@ from ..config import settings
 from ..database import AgentEvent, AgentTask, Conversation, CustomAgent, get_session
 from ..schemas import AgentEventOut, AgentTaskCreate, AgentTaskOut
 from ..services.auth import AuthUser, record_audit_log
+from ..services.quotas import enforce_resource_quota
 from ..services.rate_limit import limit_llm_requests, limit_read_requests
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
@@ -297,6 +298,14 @@ async def create_custom_agent(
     session: AsyncSession = Depends(get_session),
     user: AuthUser = Depends(limit_read_requests),
 ):
+    await enforce_resource_quota(
+        session,
+        model=CustomAgent,
+        owner_column=CustomAgent.user_id,
+        user_id=user.id,
+        limit=settings.quota_max_custom_agents_per_user,
+        label="custom agents",
+    )
     agent = CustomAgent(
         user_id=user.id,
         name=payload.name.strip(),

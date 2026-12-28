@@ -12,6 +12,7 @@ from ..schemas import (
     ResearchRunOut,
 )
 from ..services.auth import AuthUser
+from ..services.quotas import enforce_resource_quota, get_user_quota_summary
 from ..services.rate_limit import limit_llm_requests, limit_read_requests
 from ..services.research import run_research_job
 
@@ -103,6 +104,14 @@ async def create_memory(
     session: AsyncSession = Depends(get_session),
     user: AuthUser = Depends(limit_read_requests),
 ):
+    await enforce_resource_quota(
+        session,
+        model=MemoryNote,
+        owner_column=MemoryNote.user_id,
+        user_id=user.id,
+        limit=settings.quota_max_memory_notes_per_user,
+        label="memory notes",
+    )
     note = MemoryNote(
         user_id=user.id,
         topic=payload.topic.strip(),
@@ -113,6 +122,31 @@ async def create_memory(
     await session.commit()
     await session.refresh(note)
     return note
+
+
+@router.patch("/memory/{note_id}", response_model=MemoryNoteOut)
+async def update_memory(
+    note_id: str,
+    payload: MemoryNoteCreate,
+    session: AsyncSession = Depends(get_session),
+    user: AuthUser = Depends(limit_read_requests),
+):
+    note = await session.get(MemoryNote, note_id)
+    if not note or note.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Memory note not found")
+    note.topic = payload.topic.strip()
+    note.content = payload.content.strip()
+    await session.commit()
+    await session.refresh(note)
+    return note
+
+
+@router.get("/quotas")
+async def get_my_quotas(
+    session: AsyncSession = Depends(get_session),
+    user: AuthUser = Depends(limit_read_requests),
+):
+    return await get_user_quota_summary(session, user.id)
 
 
 @router.delete("/memory/{note_id}")

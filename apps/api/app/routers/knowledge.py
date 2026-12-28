@@ -14,6 +14,7 @@ from ..schemas import (
     KnowledgeSearchResponse,
 )
 from ..services.auth import AuthUser
+from ..services.quotas import enforce_resource_quota
 from ..services.model_gateway import ModelUnavailable, generate_with_metadata
 from ..services.rag import (
     EmbeddingUnavailable,
@@ -35,6 +36,14 @@ async def upload_document(
     session: AsyncSession = Depends(get_session),
     user: AuthUser = Depends(limit_llm_requests),
 ):
+    await enforce_resource_quota(
+        session,
+        model=Document,
+        owner_column=Document.user_id,
+        user_id=user.id,
+        limit=settings.quota_max_documents_per_user,
+        label="documents",
+    )
     raw_bytes = await file.read()
     try:
         safe_name, ext = validate_upload(file.filename or "document.txt", len(raw_bytes), settings.max_upload_mb)

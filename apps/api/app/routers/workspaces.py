@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from ..config import settings
 from ..database import AuditLog, User, Workspace, WorkspaceMember, get_session
 from ..schemas import (
     AuditLogOut,
@@ -17,6 +18,7 @@ from ..services.auth import (
     record_audit_log,
     require_workspace_role,
 )
+from ..services.quotas import enforce_resource_quota
 from ..services.rate_limit import limit_read_requests
 
 router = APIRouter(prefix="/api/v1", tags=["workspaces"])
@@ -67,6 +69,14 @@ async def create_workspace(
     user: AuthUser = Depends(limit_read_requests),
 ):
     _require_authenticated(user)
+    await enforce_resource_quota(
+        session,
+        model=Workspace,
+        owner_column=Workspace.owner_id,
+        user_id=user.id,
+        limit=settings.quota_max_workspaces_per_user,
+        label="projects",
+    )
     ws = Workspace(
         name=payload.name.strip(),
         slug=_slugify(payload.name),

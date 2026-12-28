@@ -25,11 +25,17 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = ""
 
-    # Limited free trial for gemini-3.5-flash chat only (agents & research stay BYOK only)
+    # Limited free trial for gemini-3.5-flash (chat, agent, research, graph)
     free_trial_enabled: bool = True
     free_trial_model: str = "gemini-3.5-flash"
     free_trial_per_user_daily: int = 50
     free_trial_global_daily: int = 500
+
+    # Free-tier per-user resource quotas (backend-enforced, configurable via env)
+    quota_max_workspaces_per_user: int = 10
+    quota_max_custom_agents_per_user: int = 10
+    quota_max_documents_per_user: int = 25
+    quota_max_memory_notes_per_user: int = 100
 
     # Optional permitted web search provider (server-side only)
     tavily_api_key: str = ""
