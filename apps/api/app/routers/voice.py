@@ -39,6 +39,7 @@ def detect_voice_command(text: str) -> tuple[str, str]:
     return "chat", clean
 
 
+from ..services.voice.languages import SUPPORTED_VOICE_LANGUAGES, resolve_voice_language
 from ..services.voice.providers import SUPPORTED_VOICE_PROVIDERS, list_voice_providers
 
 
@@ -57,7 +58,10 @@ async def get_voice_config(_user: AuthUser = Depends(limit_read_requests)):
         "provider": active,
         "model": settings.gemini_live_model,
         "configured": settings.voice_configured,
-        "languages": ["en", "hi", "hinglish"],
+        "language_mode": "auto",
+        "language_count": len(SUPPORTED_VOICE_LANGUAGES) - 1,
+        "languages": [lang["code"] for lang in SUPPORTED_VOICE_LANGUAGES if lang["code"] != "auto"],
+        "supported_languages": SUPPORTED_VOICE_LANGUAGES,
         "modes": ["push_to_talk", "hands_free", "text_fallback"],
         "agent_bridge": True,
         "barge_in": True,
@@ -73,6 +77,7 @@ async def voice_live_ws(
     websocket: WebSocket,
     token: str | None = Query(default=None),
     provider: str | None = Query(default=None),
+    language: str | None = Query(default="auto"),
 ):
     """Server-side relay to Gemini Live so API keys never leave the backend.
 
@@ -117,12 +122,13 @@ async def voice_live_ws(
         await websocket.close(code=1011)
         return
 
+    selected_language = resolve_voice_language(language)
     upstream_url = build_gemini_live_ws_url(api_key)
     await websocket.send_json({"type": "state", "state": "idle", "level": 0.0})
 
     try:
         async with websockets.connect(upstream_url, max_size=4 * 1024 * 1024) as upstream:
-            await upstream.send(json.dumps(build_setup_payload()))
+            await upstream.send(json.dumps(build_setup_payload(language=selected_language["code"])))
             # Wait briefly for setupComplete acknowledgement
             setup_ack = await asyncio.wait_for(upstream.recv(), timeout=15.0)
             ack_data = json.loads(setup_ack) if isinstance(setup_ack, str) else {}
@@ -131,8 +137,12 @@ async def voice_live_ws(
                 await websocket.send_json({"type": "error", "message": msg.replace(api_key, "[redacted]")})
                 return
 
-            await websocket.send_json({"type": "ready", "model": settings.gemini_live_model})
-            logger.info("voice_session_ready model=%s", settings.gemini_live_model)
+            await websocket.send_json({
+                "type": "ready",
+                "model": settings.gemini_live_model,
+                "language": selected_language["code"],
+            })
+            logger.info("voice_session_ready model=%s lang=%s", settings.gemini_live_model, selected_language["code"])
             turn_started_at: float | None = None
             ttfa_sent = False
             turn_audio_chunks = 0
